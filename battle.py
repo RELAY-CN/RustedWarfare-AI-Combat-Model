@@ -1,0 +1,126 @@
+"""使用 Agent 的本机 RPC 在原版遭遇战中采集或评估。"""
+import argparse
+import asyncio
+from collections import Counter
+import json
+from pathlib import Path
+from time import perf_counter
+
+from rw_ai_mcp.transport import GameConnection
+from commander import ACTIONS, Commander, teacher
+
+SCENARIOS = {'1v1': 'Fire Bridge', '2v2': 'Desert (4p)', '3v3': 'Crossing (6p)',
+             '4v4': 'Interlocked (8p)', '5v5': 'Crossing Large (10p)', '9v1': 'Wetlands (10p)'}
+
+
+async def play(host, mode, name, args, policy):
+    if args.live:
+        await host.call('joinLive')
+        scenario = 'live'
+    else:
+        matches = [m['id'] for m in await host.call('maps')
+                   if m['id'].startswith('SKIRMISH:') and name in m['id']]
+        if len(matches) != 1:
+            raise ValueError(f'地图名需要唯一匹配，当前候选为 {matches}')
+        scenario = matches[0]
+        enemies, seats = map(int, mode.split('v'))
+        await host.call('start', scenario_id=scenario, difficulty=args.difficulty,
+                        ai_count=enemies + seats - 1, allied_ai_count=seats - 1)
+    state = await host.call('map-model-act', orders=[], ticks=0)
+    if not args.live and (len(state['players']) != seats
+                          or list(state['opponents'].values()) != [args.difficulty] * enemies):
+        raise RuntimeError('实机人数或难度不符')
+    commanders = {p['team']: Commander() for p in state['players']}
+    issued = Counter()
+    choices = Counter()
+    samples = []
+    elapsed = 0
+    accepted = 0
+    peak = 0
+    start = state['tick']
+    last_progress = perf_counter()
+
+    def choose(features, mask):
+        nonlocal elapsed
+        before = perf_counter()
+        action = policy(features, mask)
+        elapsed += perf_counter() - before
+        index = ACTIONS.index(action)
+        if not mask[index]:
+            raise ValueError(f'策略选择了不可用动作 {action}')
+        choices[action] += 1
+        if args.collect:
+            samples.append((features, index))
+        return action
+
+    while state['outcome'] == 'playing' and state['tick']-start < args.ticks:
+        orders = []
+        soldiers = 0
+        for player in state['players']:
+            soldiers += sum(u['side']=='own' and u['combat'] for u in player['units'])
+            orders.extend(commanders[player['team']].orders(state, player, choose))
+        peak = max(peak, soldiers)
+        # 大军团分批进入同一单机 tick，仅最后一批推进模拟。
+        while len(orders) > 512:
+            reply = await host.call('map-model-act', orders=orders[:512], ticks=0)
+            accepted += reply['accepted']
+            issued.update(o['team'] for o in orders[:512])
+            orders = orders[512:]
+        issued.update(o['team'] for o in orders)
+        previous = state['tick']
+        ticks = 0 if args.live else min(300, args.ticks - (previous - start))
+        state = await host.call('map-model-act', orders=orders, ticks=ticks)
+        accepted += state['accepted']
+        if state['tick'] > previous:
+            last_progress = perf_counter()
+        elif state['outcome'] == 'playing' and (not args.live or perf_counter() - last_progress > 60):
+            raise RuntimeError('游戏时钟停滞，请检查房间连接和对局状态')
+        if args.live:
+            await asyncio.sleep(1)
+        elif args.verbose and state['tick'] % 3000 == 0:
+            print(state['tick'], soldiers, [(p['team'], int(p['credits']), len(p['units'])) for p in state['players']], choices, flush=True)
+    report = dict(mode=mode, scenario=scenario, opponents=state['opponents'], tick=state['tick'],
+                  result=state['outcome'] if state['outcome']!='playing' else 'timeout',
+                  policy='teacher' if args.collect else args.weights.name, issued=issued,
+                  accepted=accepted, peak_army=peak, decisions=choices,
+                  mean_us=round(elapsed*1e6/max(1,sum(choices.values())),2))
+    print(json.dumps(report), flush=True)
+    if args.collect:
+        with args.collect.open('a', encoding='utf8') as file:
+            print(json.dumps(dict(report=report, samples=samples)), file=file)
+
+
+async def main(args):
+    if args.collect:
+        policy = teacher
+    else:
+        from network import load
+        policy = load(args.weights)
+    host = GameConnection()
+    try:
+        if args.live:
+            await play(host, 'live', None, args, policy)
+        else:
+            for mode in args.modes:
+                await play(host, mode, args.map or SCENARIOS[mode], args, policy)
+    finally:
+        await host.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument('--collect', type=Path)
+    operation.add_argument('--live', action='store_true')
+    parser.add_argument('--weights', type=Path, default=Path(__file__).with_name('policy.npz'))
+    parser.add_argument('--modes', nargs='+', choices=SCENARIOS, default=list(SCENARIOS))
+    parser.add_argument('--difficulty', type=int, choices=range(-2, 4), default=3)
+    parser.add_argument('--map')
+    parser.add_argument('--ticks', type=int, default=90000)
+    parser.add_argument('--verbose', action='store_true')
+    args = parser.parse_args()
+    if args.ticks <= 0 or args.map and len(args.modes) != 1:
+        parser.error('tick 上限必须为正，指定地图时请选择单一赛制')
+    if args.collect and args.collect.suffix != '.jsonl':
+        parser.error('采集使用 .jsonl 文件，避免把样本追加到权重或压缩包')
+    asyncio.run(main(args))

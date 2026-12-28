@@ -1,0 +1,2 @@
+{"mode": "live", "scenario": "live", "opponents": {}, "tick": 4082, "result": "timeout", "policy": "policy.npz", "issued": {"0": 18}, "accepted": 16, "peak_army": 0, "decisions": {"extractorT1": 6, "wait": 176, "builder": 2, "extractorT2": 4, "airFactory": 6}, "mean_us": 97.86}
+{"mode": "live", "scenario": "live", "opponents": {}, "tick": 10395, "result": "timeout", "policy": "policy.npz", "issued": {"0": 22}, "accepted": 16, "peak_army": 3, "decisions": {"extractorT2": 4, "wait": 554, "upgrade:110": 4, "extractorT1": 3, "airFactory": 5, "gunShip": 6}, "mean_us": 77.06}
