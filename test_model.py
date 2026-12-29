@@ -254,16 +254,21 @@ def test_opening_produces_before_tech(bias, factory, unit):
 def test_scouting_retains_only_positions_until_revisited():
     from tactical import SIZE, Squadron
     squad = Squadron(np.zeros(SIZE))
-    squad.home = (100, 100)
-    squad.route = [(200, 1900)]
+    squad.deploy(dict(width=300, height=2000, resources=[]), [dict(type='commandCenter', x=100, y=100)])
     plane = dict(id=1, type='gunShip', x=1600, y=1600)
     mine = dict(id=8, type='extractorT2', building=True, x=1700, y=1600, hp=700)
-    assert 8 == next(squad.maneuver(0, [plane], [mine], 6, 18000))['target']
+    plane.update(side='own', building=False)
+    mine.update(side='enemy')
+    state = dict(tick=18000, resources=[])
+    player = dict(team=0, credits=0, units=[plane, mine])
+    assert 8 == squad.orders(state, player, None)[0]['target']
     plane['x'] = 300
-    assert dict(team=0, unit=1, kind='attack', x=1700, y=1600) == next(
-        squad.maneuver(0, [plane], [], 6, 18360))
+    state['tick'] = 18360
+    player['units'].pop()
+    assert dict(team=0, unit=1, kind='attack', x=1700, y=1600) == squad.orders(state, player, None)[0]
     plane['x'] = 1700
-    assert 200 == next(squad.maneuver(0, [plane], [], 6, 18720))['x']
+    state['tick'] = 18720
+    assert 200 == squad.orders(state, player, None)[0]['x']
 
 
 def test_rich_opening_develops_mines_before_factory():
@@ -315,7 +320,8 @@ def test_rich_map_regroups_after_first_wave():
     assert 1900 == next(squad.maneuver(0, army[:2], [], 15, 36000))['x']
 
 
-def test_transport_queue_is_shared_by_air_factories():
+@pytest.mark.parametrize('destroyed', [True, False])
+def test_transport_queue_is_shared_by_air_factories(destroyed):
     from tactical import SIZE, Squadron
     squad = Squadron(np.zeros(SIZE))
     state = dict(width=1800, height=1800, tick=21600, resources=[],
@@ -329,6 +335,51 @@ def test_transport_queue_is_shared_by_air_factories():
     own[2]['queued'] = 1
     state['tick'] += 180
     assert 0 == sum(o.get('type') == 'dropship' for o in squad.orders(state, player, None))
-    own.pop(2)
+    state['tick'] += 7200
+    assert 0 == sum(o.get('type') == 'dropship' for o in squad.orders(state, player, None))
+    if destroyed:
+        own.pop(2)
+    else:
+        own[2]['queued'] = 0
     state['tick'] += 180
     assert 1 == sum(o.get('type') == 'dropship' for o in squad.orders(state, player, None))
+
+
+def test_scout_guides_strike_and_respects_known_shield():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    squad.home = (100, 100)
+    squad.route = [(100, 100), (1700, 1700)]
+    squad.terrain = SimpleNamespace(fields=[])
+    drone = dict(type='spyDrone', id=1, x=100, y=100)
+    silo = dict(type='nukeLauncherC', id=2, ammo=1, canLaunch=True, x=100, y=100)
+    base = dict(type='commandCenter', id=3, building=True, x=1700, y=1600, hp=4000)
+    shield = dict(base, type='antiNukeLauncherC', id=4, x=1100)
+    assert 1700 == next(squad.special_orders(0, [drone, silo], []))['x']
+    assert 0 == squad.index
+    squad.observe_targets([], [base, shield], 18000)
+    assert [] == list(squad.special_orders(0, [silo], [base]))
+    squad.observe_targets([], [base, shield], 28800)
+    squad.observe_targets([], [base], 29160)
+    assert [] == list(squad.special_orders(0, [silo], []))
+    squad.observe_targets([dict(drone, x=1100, y=1600)], [base], 29520)
+    assert [] == list(squad.special_orders(0, [silo], [], [dict(drone, x=1700, y=1600)]))
+    assert 'launch' == next(squad.special_orders(0, [silo], []))['kind']
+
+
+def test_rich_expansion_preserves_upgrade_budget():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=25200, resources=[[100 + 50*i, 200] for i in range(12)])
+    roles = ['commandCenter', 'builder', 'landFactory'] + ['extractorT3']*7 + ['extractorT2']*5 + ['airFactory']*6
+    own = [dict(id=i, type=role, x=100, y=100, side='own', progress=1, building=role!='builder',
+                options={'airFactory': 1000, 'landFactory': 700, 'seaFactory': 1000} if role=='builder' else {})
+           for i, role in enumerate(roles)]
+    for unit, (x, y) in zip(own[3:15], state['resources']):
+        unit.update(x=x, y=y)
+    own += [dict(own[0], id=100+i, type=role) for i, role in enumerate(
+        ['c_antiAirTurretT2']*4 + ['c_turret_t1_artillery']*2 + ['repairbay']*2 + ['laserDefence']*2)]
+    assert [] == squad.orders(state, dict(team=0, credits=3100, units=own), None)
+    own[3 + 7]['options'] = {'extractorT3': 3000}
+    orders = squad.orders(state, dict(team=0, credits=6200, units=own), None)
+    assert ['extractorT3'] == [o['type'] for o in orders]

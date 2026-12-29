@@ -8,7 +8,7 @@ from commander import distance, point
 
 AIR = {'c_helicopter', 'gunShip', 'bomber', 'heavyInterceptor', 'c_interceptor',
        'lightGunship', 'missileAirship', 'aaBeamGunship', 'amphibiousJet', 'dropship', 'fireBee'}
-AA = {'c_antiAirTurret', 'c_antiAirTurretT2', 'antiAirTurretFlak', 'missileTank',
+AA = {'c_antiAirTurretT3', 'c_antiAirTurret', 'c_antiAirTurretT2', 'antiAirTurretFlak', 'missileTank',
       'aaBeamGunship', 'heavyAAShip', 'mechMissile', 'mechHeavyMissile'}
 WING = {'lightGunship', 'c_helicopter', 'heavyInterceptor', 'gunShip', 'bomber'}
 FLEET = {'battleShip', 'missileShip', 'attackSubmarine', 'heavyBattleship', 'heavyAAShip'}
@@ -86,6 +86,9 @@ class Squadron:
         self.terrain = None
         self.confirmed = Counter()
         self.transport_factory = None
+        self.scout_index = 0
+        self.next_scout = 0
+        self.next_drop = 0
         self.passenger = None
         self.landing = None
         self.loaded = False
@@ -204,6 +207,7 @@ class Squadron:
             self.deploy(state, own)
         tick = state['tick']
         enemy = [u for u in player['units'] if u['side'] == 'enemy']
+        self.observe_targets(own, enemy, tick)
         for u in enemy:
             # 只计连续观测的血量下降，离开视野不推定为击毁。
             lost = max(0, self.seen_hp.get(u['id'], u['hp']) - u['hp'])
@@ -231,9 +235,9 @@ class Squadron:
         special = self.terrain is not None
         threatened = any(u['type'] == 'nukeLauncherC' for u in enemy)
         reserve = None
-        if special and (threatened or advanced >= tech + 2) and not counts['antiNukeLauncherC']:
+        if special and (threatened or advanced >= max(10, tech + 2)) and not counts['antiNukeLauncherC']:
             reserve = 'antiNukeLauncherC'
-        elif special and advanced >= max(6, tech) and len(wing) >= guard and not counts['nukeLauncherC']:
+        elif special and advanced >= max(9, tech) and (self.targets or len(wing) >= guard) and not counts['nukeLauncherC']:
             reserve = 'nukeLauncherC'
         drop = special and self.terrain.fields and advanced >= tech / 2 and counts['landFactory']
         # 只跟踪接单机场，队列清空或机场被摧毁后允许其他机场补产。
@@ -259,9 +263,11 @@ class Squadron:
             if u.get('busy') or u.get('queued') or not u.get('options'):
                 continue
             role = u['type']
-            aa = counts['c_antiAirTurret'] + counts['c_antiAirTurretT2']
+            aa = sum(counts[k] for k in ('c_antiAirTurret', 'c_antiAirTurretT2', 'c_antiAirTurretT3', 'antiAirTurretFlak'))
             guns = sum(n for k, n in counts.items() if k.startswith('c_turret'))
             if role == 'builder':
+                # 同轮升级和先前工程车的开支都要从扩建预算中扣除。
+                expand_ready = not self.rich or advanced >= 10 or cash >= 5000
                 if reserve and reserve in u['options'] and not counts[reserve]:
                     action = reserve
                 elif rush and tick >= build_tick and not counts[factory] and factory in u['options']:
@@ -276,7 +282,7 @@ class Squadron:
                     action = 'landFactory'
                 elif tick >= 9300 and guns < 2:
                     action = 'c_turret_t1'
-                elif (tick >= self.next_dock and self.dock_attempt < 30 and cash > 1800
+                elif (expand_ready and tick >= self.next_dock and self.dock_attempt < 30 and cash > 1800
                       and (not self.rich or advanced >= 7)
                       and counts['seaFactory'] < (2 if advanced >= 8 else 1) and tick > 9000 + 1000 * tech):
                     action = 'seaFactory'
@@ -286,9 +292,9 @@ class Squadron:
                     action = 'laserDefence'
                 elif advanced >= 5 and counts['repairbay'] < 2 and cash > 3000:
                     action = 'repairbay'
-                elif advanced >= tech / 2 and counts['airFactory'] < factories and cash > 2300:
+                elif expand_ready and advanced >= tech / 2 and counts['airFactory'] < min(6, factories) and cash > 2300:
                     action = 'airFactory'
-                elif advanced >= 7 and counts['landFactory'] < 3 and cash > 3000:
+                elif expand_ready and advanced >= 7 and counts['landFactory'] < 3 and cash > 3000:
                     action = 'landFactory'
                 elif cash > 9500:
                     action = 'fabricatorT1'
@@ -344,7 +350,10 @@ class Squadron:
             elif role == 'airFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
                 if 'upgrade:110' in u['options']:
                     action = 'upgrade:110'
-                elif (drop and not counts['dropship'] and self.transport_factory is None
+                elif (advanced >= 6 and tick >= self.next_scout and not counts['spyDrone']
+                      and not self.targets and 'spyDrone' in u['options']):
+                    action = 'spyDrone'
+                elif (drop and tick >= self.next_drop and not counts['dropship'] and self.transport_factory is None
                       and len(wing) >= 2 and 'dropship' in u['options']):
                     action = 'dropship'
                 elif counts['heavyInterceptor'] * escort < counts['gunShip'] + counts['bomber'] + bool(nearby):
@@ -378,20 +387,34 @@ class Squadron:
                 order.update(kind='build', x=site[0], y=site[1])
             if action == 'dropship':
                 self.transport_factory = u['id']
+                self.next_drop = tick + 7200
+            if action == 'spyDrone':
+                self.next_scout = tick + 5400
             orders.append(order)
             counts[action] += 1
             cash -= u['options'][action]
         if tick - self.last >= 360:
             self.last = tick
             if special:
-                orders.extend(self.special_orders(player['team'], own, enemy))
+                others = [u for u in player['units'] if u['side'] == 'other']
+                orders.extend(self.special_orders(player['team'], own, enemy, others))
             troops = [u for u in own if u['id'] != self.passenger]
             orders.extend(self.maneuver(player['team'], troops, enemy, 4 * group if rush else wave, tick))
         return orders
 
-    def special_orders(self, team, own, enemy):
+    def special_orders(self, team, own, enemy, others=()):
         bases = [u for u in enemy if u['building']]
-        shields = [point(u) for u in bases if u['type'] == 'antiNukeLauncherC']
+        # 只使用己方侦察到的建筑，保留短期反核覆盖记忆。
+        known = {pos: role for pos, (role, _) in self.targets.items()}
+        known.update((point(u), u['type']) for u in bases)
+        shields = [pos for pos, role in known.items() if role == 'antiNukeLauncherC']
+        for drone in own:
+            if drone['type'] == 'spyDrone':
+                aim = self.route[self.scout_index]
+                if distance(point(drone), aim) < 180:
+                    self.scout_index = (self.scout_index + 1) % len(self.route)
+                    aim = self.route[self.scout_index]
+                yield dict(team=team, unit=drone['id'], kind='move', x=aim[0], y=aim[1])
         for silo in own:
             if 'ammo' not in silo:
                 continue
@@ -402,13 +425,13 @@ class Squadron:
             self.ammo[uid] = silo['ammo']
             if not silo.get('canLaunch'):
                 continue
-            targets = [u for u in bases if 350 < distance(point(u), point(silo)) <= 9999
-                       and all(distance(point(u), q) > 1000 for q in shields)
-                       and all(distance(point(u), point(v)) > 260 for v in own)]
+            targets = [pos for pos in known if 350 < distance(pos, point(silo)) <= 9999
+                       and all(distance(pos, q) > 1000 for q in shields)
+                       and all(distance(pos, point(v)) > 260 for v in (*own, *others))]
             if targets:
-                target = max(targets, key=lambda u: (u['type'] == 'commandCenter',
-                             sum(distance(point(u), point(v)) < 180 for v in bases)))
-                yield dict(team=team, unit=uid, kind='launch', x=target['x'], y=target['y'])
+                target = max(targets, key=lambda pos: (known[pos] == 'commandCenter',
+                             sum(distance(pos, other) < 180 for other in known)))
+                yield dict(team=team, unit=uid, kind='launch', x=target[0], y=target[1])
 
         plane = next((u for u in own if u['type'] == 'dropship'), None)
         if not plane:
@@ -447,14 +470,16 @@ class Squadron:
             self.passenger = tank['id']
             yield dict(team=team, unit=self.passenger, kind='board', target=plane['id'])
 
-    def maneuver(self, team, own, enemy, wave, tick):
-        army = [u for u in own if u['type'] in WING | ARMOR | FLEET]
+    def observe_targets(self, own, enemy, tick):
         # 视野外只记坐标，部队抵达或记忆过期后重新侦察。
         self.targets = {pos: info for pos, info in self.targets.items()
-                        if tick - info[1] < 10800 and all(distance(point(u), pos) > 150 for u in army)}
+                        if tick - info[1] < 10800 and all(distance(point(u), pos) > 150 for u in own)}
         for u in enemy:
-            if u['building'] and distance(self.home, point(u)) > 500:
+            if u['building'] and (u['type'] == 'antiNukeLauncherC' or distance(self.home, point(u)) > 500):
                 self.targets[point(u)] = (u['type'], tick)
+
+    def maneuver(self, team, own, enemy, wave, tick):
+        army = [u for u in own if u['type'] in WING | ARMOR | FLEET]
         # 富矿地图先集结主力，残部回撤补充，限时重新出击。
         if self.rich and self.attack and len(army) < wave / 4:
             self.attack = False
