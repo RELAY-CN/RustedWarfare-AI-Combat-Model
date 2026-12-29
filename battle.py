@@ -28,11 +28,11 @@ async def play(host, mode, name, args, policy):
         enemies, seats = map(int, mode.split('v'))
         await host.call('start', scenario_id=scenario, difficulty=args.difficulty,
                         ai_count=enemies + seats - 1, allied_ai_count=seats - 1)
-    state = await host.call('map-model-act', orders=[], ticks=0)
+    tactical = not args.collect and args.weights.suffix == '.npy'
+    state = await host.call('map-model-act', orders=[], ticks=0, terrain=tactical)
     if not args.live and (len(state['players']) != seats
                           or list(state['opponents'].values()) != [args.difficulty] * enemies):
         raise RuntimeError('实机人数或难度不符')
-    tactical = not args.collect and args.weights.suffix == '.npy'
     if tactical:
         import numpy as np
         from tactical import Squadron
@@ -99,6 +99,7 @@ async def play(host, mode, name, args, policy):
     if tactical:
         report.pop('mean_us')
         report.update(parameters=policy.size, sha256=sha256(archive.getvalue()).hexdigest(),
+                      confirmed={seat: c.confirmed for seat, c in commanders.items()},
                       front={seat: c.front for seat, c in commanders.items()},
                       joint_steps=sum(c.joint_ticks for c in commanders.values()),
                       first_push={seat: c.first_push for seat, c in commanders.items()},

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from battle import GameConnection, play, SCENARIOS
-from tactical import SIZE, decode
+from tactical import SIZE, decode, expand
 
 
 def score(report):
@@ -22,7 +22,7 @@ async def train(args):
     center = rng.normal(0, .28, SIZE)
     center[-7:] = [0, -.6, -.4, -.45, .1, 0, -1.4]
     if args.resume:
-        center = np.load(args.resume, allow_pickle=False)
+        center = expand(np.load(args.resume, allow_pickle=False))
     decode(center)
     args.output.mkdir(parents=True, exist_ok=False)
     host = GameConnection()

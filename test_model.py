@@ -183,3 +183,54 @@ def test_coastal_start_reserves_air_support_and_targets_opposite_shore():
     orders = squad.orders(state, dict(team=0, credits=2600, units=units), None)
     assert (570, 1630) == squad.route[0]
     assert ['airFactory'] == [o['type'] for o in orders if 'type' in o]
+
+
+def test_terrain_building_and_network():
+    from tactical import SIZE, Squadron, Terrain, expand
+    state = dict(width=1200, height=600, tick=0, resources=[[100, 100], [1100, 100]],
+                 terrain=dict(cols=60, rows=30, cells=('b'*20 + 'c'*20 + 'b'*20)*30))
+    squad = Squadron(np.zeros(SIZE))
+    squad.deploy(state, [dict(type='commandCenter', x=130, y=130)])
+    assert {(100, 100)} == squad.terrain.mines
+    assert 400 < squad.site(state, [], 'seaFactory')[0] < 800
+    assert squad.site(state, [], 'airFactory')[0] < 400
+    assert all(x > 800 for x, y in squad.terrain.fields)
+    dry = Terrain(dict(state, terrain=dict(cols=60, rows=30, cells='b'*1800)), squad.home)
+    assert not dry.docks
+    old = np.random.default_rng(10).normal(size=263)
+    updated = expand(old)
+    assert SIZE == updated.size
+    np.testing.assert_allclose(Squadron(old).plan(np.ones(7)), Squadron(updated).plan(np.ones(7)))
+    updated[84:120] = 1
+    trained = Squadron(updated)
+    before = trained.plan(np.zeros(7))
+    trained.terrain = squad.terrain
+    assert not np.allclose(before, trained.plan(np.zeros(7)))
+
+
+def test_transport_and_launch_observations():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    squad.home = (100, 100)
+    squad.route = [(1700, 100)]
+    squad.terrain = SimpleNamespace(fields=[(1400, 100)])
+    plane = dict(type='dropship', id=1, cargo=0, x=100, y=100)
+    tank = dict(type='c_tank', id=2, x=110, y=100)
+    assert 'board' == next(squad.special_orders(0, [plane, tank], []))['kind']
+    plane['cargo'] = 1
+    assert 'move' == next(squad.special_orders(0, [plane], []))['kind']
+    plane['x'] = 1400
+    assert 'unload' == next(squad.special_orders(0, [plane], []))['kind']
+    assert 0 == squad.confirmed['landed']
+    plane['cargo'] = 0
+    tank['x'] = 1360
+    assert 'move' == next(squad.special_orders(0, [plane, tank], []))['kind']
+    assert 1 == squad.confirmed['landed']
+    silo = dict(type='nukeLauncherC', id=3, ammo=1, canLaunch=True, x=100, y=120)
+    base = dict(type='commandCenter', building=True, x=1600, y=120)
+    shield = dict(base, type='antiNukeLauncherC')
+    assert [] == list(squad.special_orders(0, [silo], [base, shield]))
+    assert 'launch' == next(squad.special_orders(0, [silo], [base]))['kind']
+    silo.update(ammo=0, canLaunch=False)
+    assert [] == list(squad.special_orders(0, [silo], [base]))
+    assert 1 == squad.confirmed['nukeLauncherC_spent']
