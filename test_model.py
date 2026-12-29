@@ -192,8 +192,8 @@ def test_terrain_building_and_network():
     squad = Squadron(np.zeros(SIZE))
     squad.deploy(state, [dict(type='commandCenter', x=130, y=130)])
     assert {(100, 100)} == squad.terrain.mines
-    assert 400 < squad.site(state, [], 'seaFactory')[0] < 800
-    assert squad.site(state, [], 'airFactory')[0] < 400
+    assert 400 < squad.site(state, {}, 'seaFactory')[0] < 800
+    assert squad.site(state, {}, 'airFactory')[0] < 400
     assert all(x > 800 for x, y in squad.terrain.fields)
     dry = Terrain(dict(state, terrain=dict(cols=60, rows=30, cells='b'*1800)), squad.home)
     assert not dry.docks
@@ -426,6 +426,11 @@ def test_silo_saving_survives_a_coastal_contact_and_pays_for_ammunition():
     assert [] == squad.orders(state, player, None)
     units[1]['options']['nukeLauncherC'] = 45000
     player['credits'] = 45100
+    sites = squad.terrain.sites
+    squad.terrain.sites = [(510, 100)]
+    assert ['heavyInterceptor'] == [o['type'] for o in squad.orders(state, player, None)]
+    squad.terrain.sites = sites
+    state['tick'] += 2520
     orders = squad.orders(state, player, None)
     assert ['nukeLauncherC'] == [o['type'] for o in orders]
     units[1]['busy'] = True
@@ -454,3 +459,34 @@ def test_nearby_launcher_is_remembered_and_silos_save_independently():
     orders = squad.orders(state, dict(team=0, credits=8000, units=units), None)
     assert ['upgrade:_0'] == [order['type'] for order in orders]
     assert ('nukeLauncherC', 32400) == squad.targets[(510, 100)]
+
+
+def test_land_route_to_side_mines_overrides_water_fraction():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=0, resources=[[300, 900], [300, 1100], [1500, 300]],
+                 terrain=dict(cols=100, rows=100, cells=('b'*35 + 'c'*65)*100))
+    builder = dict(id=1, type='builder', x=300, y=100, side='own', building=False, options={'extractorT1': 700})
+    orders = squad.orders(state, dict(team=0, credits=4000, units=[builder]), None)
+    assert [(300, 900)] == [(o['x'], o['y']) for o in orders]
+
+
+@pytest.mark.parametrize('home', [(170, 350), (1830, 1650)])
+def test_compact_factories_keep_exits_clear_and_protect_future_silos(home):
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=0, resources=[],
+                 terrain=dict(cols=100, rows=100, cells='b'*10000))
+    squad.deploy(state, [dict(type='commandCenter', x=home[0], y=home[1])])
+    occupied = {home: 'commandCenter'}
+    for role in ['landFactory']*3 + ['airFactory']*5 + ['fabricatorT1']*4 + ['nukeLauncherC', 'antiNukeLauncherC']:
+        q = squad.site(state, occupied, role)
+        assert q and q not in occupied
+        occupied[q] = role
+    for (x, y), role in occupied.items():
+        if role == 'landFactory':
+            assert not any(abs(x-i) < 60 and 0 < j-y < 120 for i, j in occupied)
+        if role.endswith('LauncherC') or role == 'fabricatorT1':
+            assert (x-home[0])*(1000-home[0]) + (y-home[1])*(1000-home[1]) < 0
+    factories = [p for p, role in occupied.items() if role.endswith('Factory')]
+    assert sum(min(np.linalg.norm(np.subtract(p, q)) for q in factories if q != p) <= 80 for p in factories) >= 6

@@ -14,6 +14,7 @@ WING = {'lightGunship', 'c_helicopter', 'heavyInterceptor', 'gunShip', 'bomber'}
 FLEET = {'battleShip', 'missileShip', 'attackSubmarine', 'heavyBattleship', 'heavyAAShip'}
 GROUND = {'c_tank', 'heavyTank', 'c_artillery'}
 ARMOR = GROUND | {'hoverTank', 'heavyHoverTank', 'scout'}
+DEFENSES = ('c_turret', 'c_antiAir', 'repairbay', 'laserDefence')
 # 资金不足时原版会隐藏对应的可选动作，实际下单仍以宿主报价为准。
 SILO_COST = {'nukeLauncherC': 45000, 'antiNukeLauncherC': 15000}
 SHAPES = ((10, 12), (12,), (12, 8), (8,), (8, 7), (7,))
@@ -108,6 +109,7 @@ class Squadron:
         self.opening = None
         self.dock_attempt = 0
         self.next_dock = 0
+        self.next_silo = 0
         self.first_push = None
         self.joint_ticks = 0
         self.lead_position = None
@@ -143,10 +145,22 @@ class Squadron:
         self.island = any(u['type'] == 'seaFactory' for u in own)
         if 'terrain' in state:
             self.terrain = Terrain(state, self.home)
-            self.island |= self.terrain.water > .15 and len(self.terrain.mines) <= 4
+            self.island |= self.terrain.water > .15 and not self.terrain.reachable(opposite) and len(self.terrain.mines) <= 4
             if not self.terrain.docks:
                 self.dock_attempt = 30
         self.stage = (.78*x + .11*state['width'], .78*y + .11*state['height'])
+        # 以朝向地图中心的投影区分前后排。空间有限时优先保留内侧两处大建筑用地。
+        length = max(1, distance(self.stage, self.home))
+        self.forward = ((self.stage[0]-x)/length, (self.stage[1]-y)/length)
+        self.reserved = {}
+        if self.terrain and len(self.terrain.sites) >= 100:
+            rear = (q for q in self.terrain.sites if self.depth(q) < -60 and 100 <= distance(q, self.home) < 340
+                    and all(distance(q, p) > 80 for p in state['resources']))
+            for q in sorted(rear, key=lambda p: distance(p, self.home) + 1.6*self.depth(p)):
+                if all(distance(q, p) >= 160 for p in self.reserved.values()):
+                    self.reserved['antiNukeLauncherC' if self.reserved else 'nukeLauncherC'] = q
+                    if len(self.reserved) == 2:
+                        break
         resources = self.terrain.mines if self.terrain else state['resources']
         local = sum(distance(self.home, q) < 600 for q in resources)
         self.rich = local >= 8
@@ -176,6 +190,21 @@ class Squadron:
                 return x, y
         return None
 
+    def depth(self, q):
+        return (q[0]-self.home[0])*self.forward[0] + (q[1]-self.home[1])*self.forward[1]
+
+    @staticmethod
+    def fits(q, action, occupied):
+        for (x, y), other in occupied.items():
+            dx, dy = abs(q[0]-x), q[1]-y
+            gap = 100 if other == 'commandCenter' or {action, other} & {'seaFactory', 'nukeLauncherC'} else 80
+            if max(dx, abs(dy)) < gap:
+                return False
+            # 陆厂向下出兵，既要避开现有出口，也要为新工厂留通道。
+            if dx < 60 and (other == 'landFactory' and 0 < dy < 120 or action == 'landFactory' and -120 < dy < 0):
+                return False
+        return True
+
     def site(self, state, occupied, action):
         if self.terrain:
             sea = action == 'seaFactory'
@@ -183,16 +212,34 @@ class Squadron:
             if sea:
                 self.dock_attempt += 1
             # 防御塔前置，生产设施靠近基地。保留矿位和工厂出口。
-            front = action.startswith(('c_turret', 'c_antiAir', 'repairbay', 'laserDefence'))
+            front = action.startswith(DEFENSES)
+            valuable = action in SILO_COST or action.startswith('fabricator')
             anchor = self.stage if front else self.home
+            if valuable:
+                anchor = self.reserved.get(action, (self.home[0]-180*self.forward[0], self.home[1]-180*self.forward[1]))
+                # 背靠地图边缘时允许向基地两侧收拢，禁止挤到前线。
+                candidates = [q for q in candidates if self.depth(q) < 100 and distance(q, self.home) < 360]
             if self.rich and front:
                 # 轮流覆盖矿区外缘和正面，避免火炮从侧翼白拆整片矿区。
-                defended = sum(distance(q, self.stage) < 180 for q in occupied)
-                if defended >= sum(distance(q, self.mine_front) < 180 for q in occupied if q not in self.terrain.mines):
+                defenses = [p for p, role in occupied.items() if role.startswith(DEFENSES)]
+                if sum(distance(p, self.stage) < 180 for p in defenses) >= sum(distance(p, self.mine_front) < 180 for p in defenses):
                     anchor = self.mine_front
-            for q in sorted(candidates, key=lambda q: distance(q, anchor)):
-                if (state['tick'] >= self.tried.get(q, 0) and all(distance(q, b) > 90 for b in occupied)
-                        and all(distance(q, b) > 58 for b in state['resources'])):
+            reserved = [pos for role, pos in self.reserved.items() if role != action]
+            neighbors = {(x+dx, y) for (x, y), role in occupied.items()
+                         if role in ('landFactory', 'airFactory') for dx in (-80, 80)}
+
+            def rank(q):
+                # 工厂横排，后方空间留给能源和发射井。
+                if action in ('landFactory', 'airFactory'):
+                    return distance(q, anchor) + .5*abs(q[1]-anchor[1]) + max(0, -self.depth(q)) - 100*(q in neighbors)
+                return distance(q, anchor) + (max(0, self.depth(q))*3 if valuable else 0)
+
+            for q in sorted(candidates, key=rank):
+                if state['tick'] < self.tried.get(q, 0) or any(distance(q, b) < 90 for b in reserved):
+                    continue
+                if any(distance(q, b) <= 58 for b in state['resources']):
+                    continue
+                if self.fits(q, action, occupied):
                     self.tried[q] = state['tick'] + 2400
                     return q
             if sea:
@@ -251,16 +298,16 @@ class Squadron:
         # 只跟踪接单机场，队列清空或机场被摧毁后允许其他机场补产。
         if not any(u['id'] == self.transport_factory and u.get('queued') for u in own):
             self.transport_factory = None
-        occupied = [point(u) for u in player['units'] if u['building']]
+        occupied = {point(u): u['type'] for u in player['units'] if u['building']}
         for u in own:
             if u.get('busy') and u['id'] in self.pending:
                 action, site, cost = self.pending[u['id']]
                 if all(distance(site, b) > 40 for b in occupied):
-                    occupied.append(site)
+                    occupied[site] = action
                     counts[action] += 1
                     cash -= cost
         reserve = None
-        if special and counts['builder']:
+        if special and counts['builder'] and tick >= self.next_silo:
             if not counts['antiNukeLauncherC'] and (threatened or counts['nukeLauncherC'] and advanced >= 10):
                 reserve = 'antiNukeLauncherC'
             elif advanced >= max(9, tech) and not counts['nukeLauncherC'] and (self.targets or len(wing) >= guard):
@@ -269,7 +316,7 @@ class Squadron:
         empty_silos = {u['id']: 11000 if u['type'] == 'nukeLauncherC' else 4000 for u in own
                        if u['type'] in SILO_COST and not u.get('ammo') and not u.get('queued')}
         emergency = any(distance(point(u), self.home) < 320 for u in nearby)
-        free = [tuple(q) for q in state['resources'] if distance(self.home, q) < (550 if self.island else 1150)
+        free = [tuple(q) for q in state['resources'] if distance(self.home, q) < (550 if self.island and not self.terrain else 1150)
                 and (not self.terrain or tuple(q) in self.terrain.mines)
                 and all(distance(q, b) > 28 for b in occupied)]
         # 敌人离开视野后仍给前线矿点留出撤离时间，避免连续派出工程车。
@@ -403,9 +450,13 @@ class Squadron:
                         self.next_dock = tick + 540
                     site = self.site(state, occupied, action)
                     if site is None:
+                        if action == reserve:
+                            # 后排无地时先恢复生产，避免整局持币等待。
+                            reserve = None
+                            self.next_silo = tick + 2400
                         continue
                 self.pending[u['id']] = action, site, cost
-                occupied.append(site)
+                occupied[site] = action
                 order.update(kind='build', x=site[0], y=site[1])
             if action == 'dropship':
                 self.transport_factory = u['id']
