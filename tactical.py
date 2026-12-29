@@ -105,6 +105,7 @@ class Squadron:
         self.route = []
         self.index = 0
         self.seen_hp = {}
+        self.targets = {}
         self.damage = 0
         self.building_damage = 0
 
@@ -123,7 +124,7 @@ class Squadron:
         self.home = point(base)
         x, y = self.home
         opposite = (state['width'] - x, state['height'] - y)
-        mirrors = [(x, opposite[1]), opposite, (opposite[0], y)]
+        mirrors = [opposite, (x, opposite[1]), (opposite[0], y)]
         self.route = [p for p in mirrors if distance(p, self.home) > 500] or [opposite]
         self.route.extend(sorted((p for p in state['resources'] if distance(p, self.home) > 500),
                                  key=lambda p: -distance(p, self.home)))
@@ -134,10 +135,14 @@ class Squadron:
             if not self.terrain.docks:
                 self.dock_attempt = 30
         self.stage = (.78*x + .11*state['width'], .78*y + .11*state['height'])
-        # 先袭扰对岸密集矿区，再沿原路线侦察基地。
+        resources = self.terrain.mines if self.terrain else state['resources']
+        local = sum(distance(self.home, q) < 600 for q in resources)
+        self.rich = local >= 8
+        self.workers = min(5, max(2, local))
+        # 从对角出生位附近的密集矿区切入，避免先绕到无人侧翼。
         pools = [p for p in state['resources'] if distance(p, self.home) > 950]
-        if pools and not self.island:
-            target = min(pools, key=lambda p: distance(p, self.route[0]) - 70 * sum(
+        if pools and self.rich and not self.island:
+            target = min(pools, key=lambda p: distance(p, opposite) - 70 * sum(
                 distance(p, q) < 180 for q in pools))
             self.route.insert(0, target)
 
@@ -215,7 +220,7 @@ class Squadron:
             factory = 'airFactory' if self.island or bomb >= .6 else 'landFactory'
             self.opening = factory, int(360 * (tech - 2)), max(2, round(wave / 6))
         factory, build_tick, group = self.opening
-        rush = tick < 10800
+        rush = not self.rich and tick < 10800
         orders = []
         special = self.terrain is not None
         threatened = any(u['type'] == 'nukeLauncherC' for u in enemy)
@@ -276,7 +281,7 @@ class Squadron:
                     continue
             elif role in ('nukeLauncherC', 'antiNukeLauncherC') and u.get('ammo', 0) < 2:
                 action = 'upgrade:_0'
-            elif role == 'commandCenter' and (not counts['builder'] or counts['builder'] < (3 if self.island else 5) and (tick < 9000 or cash > 3500)):
+            elif role == 'commandCenter' and (not counts['builder'] or counts['builder'] < self.workers and (tick < 9000 or cash > 3500)):
                 action = 'builder'
             elif role == 'extractorT1' and cash > (1300 if tick < 14000 else 2400) and (mines >= threshold or not free or tick > 11000):
                 action = 'extractorT2'
@@ -426,6 +431,12 @@ class Squadron:
 
     def maneuver(self, team, own, enemy, wave, tick):
         army = [u for u in own if u['type'] in WING | ARMOR | FLEET]
+        # 视野外只记坐标，部队抵达或记忆过期后重新侦察。
+        self.targets = {pos: info for pos, info in self.targets.items()
+                        if tick - info[1] < 10800 and all(distance(point(u), pos) > 150 for u in army)}
+        for u in enemy:
+            if u['building'] and distance(self.home, point(u)) > 500:
+                self.targets[point(u)] = (u['type'], tick)
         if not army:
             self.attack = False
             return
@@ -433,12 +444,12 @@ class Squadron:
         if len(army) >= wave / 4 or tick >= 14400:
             self.attack = True
         aim = self.route[self.index]
-        buildings = [u for u in enemy if u['building'] and distance(self.home, point(u)) > 500]
         if self.attack:
             if self.first_push is None:
                 self.first_push = tick
-            if buildings:
-                aim = point(min(buildings, key=lambda u: (u['type'] != 'commandCenter', distance(point(u), aim))))
+            if self.targets:
+                aim = min(self.targets, key=lambda pos: (self.targets[pos][0] != 'commandCenter',
+                          not self.targets[pos][0].startswith('extractor'), distance(pos, aim)))
             elif any(distance(point(u), aim) < 165 for u in army):
                 self.index = (self.index + 1) % len(self.route)
                 aim = self.route[self.index]

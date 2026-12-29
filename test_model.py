@@ -249,3 +249,39 @@ def test_opening_produces_before_tech(bias, factory, unit):
     assert factory == squad.orders(state, player, None)[0]['type']
     player['units'] = [dict(builder, type=factory, building=True, options={unit: 500})]
     assert unit == squad.orders(state, player, None)[0]['type']
+
+
+def test_scouting_retains_only_positions_until_revisited():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    squad.home = (100, 100)
+    squad.route = [(200, 1900)]
+    plane = dict(id=1, type='gunShip', x=1600, y=1600)
+    mine = dict(id=8, type='extractorT2', building=True, x=1700, y=1600, hp=700)
+    assert 8 == next(squad.maneuver(0, [plane], [mine], 6, 18000))['target']
+    plane['x'] = 300
+    assert dict(team=0, unit=1, kind='attack', x=1700, y=1600) == next(
+        squad.maneuver(0, [plane], [], 6, 18360))
+    plane['x'] = 1700
+    assert 200 == next(squad.maneuver(0, [plane], [], 6, 18720))['x']
+
+
+def test_rich_opening_develops_mines_before_factory():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=2160, terrain=dict(rows=100, cols=100, cells='b'*10000),
+                 resources=[[100 + 50*i, 200] for i in range(10)])
+    builder = dict(id=1, type='builder', side='own', x=100, y=100, building=False,
+                   options={'extractorT1': 700, 'airFactory': 1000})
+    orders = squad.orders(state, dict(team=0, credits=4000, units=[builder]), None)
+    assert 'extractorT1' == orders[0]['type']
+
+
+def test_sparse_mines_scout_diagonally_and_avoid_builder_spam():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2400, height=2400, tick=3600, resources=[[310, 2150], [390, 590], [2150, 310]])
+    base = dict(id=1, type='commandCenter', side='own', x=550, y=2110, building=True, options={'builder': 500})
+    units = [base, dict(base, id=2, type='builder', options={}), dict(base, id=3, type='builder', options={})]
+    assert [] == squad.orders(state, dict(team=0, credits=1500, units=units), None)
+    assert (1850, 290) == squad.route[0]
