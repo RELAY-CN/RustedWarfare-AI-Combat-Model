@@ -234,3 +234,18 @@ def test_transport_and_launch_observations():
     silo.update(ammo=0, canLaunch=False)
     assert [] == list(squad.special_orders(0, [silo], [base]))
     assert 1 == squad.confirmed['nukeLauncherC_spent']
+
+
+@pytest.mark.parametrize('bias,factory,unit', [(-2, 'landFactory', 'c_tank'), (2, 'airFactory', 'lightGunship')])
+def test_opening_produces_before_tech(bias, factory, unit):
+    from tactical import SIZE, Squadron
+    weights = np.zeros(SIZE)
+    weights[-1] = bias
+    squad = Squadron(weights)
+    state = dict(width=2000, height=2000, resources=[[300, 200]], tick=1800)
+    builder = dict(id=1, type='builder', x=100, y=100, side='own', building=False,
+                   options={'extractorT1': 700, 'airFactory': 1000, 'landFactory': 700})
+    player = dict(team=0, credits=4000, units=[builder])
+    assert factory == squad.orders(state, player, None)[0]['type']
+    player['units'] = [dict(builder, type=factory, building=True, options={unit: 500})]
+    assert unit == squad.orders(state, player, None)[0]['type']

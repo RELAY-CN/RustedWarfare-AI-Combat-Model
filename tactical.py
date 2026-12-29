@@ -10,7 +10,7 @@ AIR = {'c_helicopter', 'gunShip', 'bomber', 'heavyInterceptor', 'c_interceptor',
        'lightGunship', 'missileAirship', 'aaBeamGunship', 'amphibiousJet', 'dropship', 'fireBee'}
 AA = {'c_antiAirTurret', 'c_antiAirTurretT2', 'antiAirTurretFlak', 'missileTank',
       'aaBeamGunship', 'heavyAAShip', 'mechMissile', 'mechHeavyMissile'}
-WING = {'heavyInterceptor', 'gunShip', 'bomber'}
+WING = {'lightGunship', 'c_helicopter', 'heavyInterceptor', 'gunShip', 'bomber'}
 FLEET = {'battleShip', 'missileShip', 'attackSubmarine', 'heavyBattleship', 'heavyAAShip'}
 ARMOR = {'c_tank', 'heavyTank', 'hoverTank', 'heavyHoverTank', 'c_artillery'}
 SHAPES = ((10, 12), (12,), (12, 8), (8,), (8, 7), (7,))
@@ -93,6 +93,7 @@ class Squadron:
         self.tried = {}
         self.attempt = 0
         self.attack = False
+        self.opening = None
         self.dock_attempt = 0
         self.next_dock = 0
         self.first_push = None
@@ -209,6 +210,12 @@ class Squadron:
         features = np.array([tick/60000, cash/8000, advanced/10, mines/12, len(wing)/24,
                              len(nearby)/6, sum(u['type'] in AIR for u in nearby)/4])
         wave, guard, factories, tech, threshold, escort, bomb = self.plan(features)
+        # 开局只选一次，避免资金波动导致首座工厂反复切换。
+        if self.opening is None:
+            factory = 'airFactory' if self.island or bomb >= .6 else 'landFactory'
+            self.opening = factory, int(360 * (tech - 2)), max(2, round(wave / 6))
+        factory, build_tick, group = self.opening
+        rush = tick < 10800
         orders = []
         special = self.terrain is not None
         threatened = any(u['type'] == 'nukeLauncherC' for u in enemy)
@@ -238,6 +245,8 @@ class Squadron:
             if role == 'builder':
                 if reserve and reserve in u['options'] and not counts[reserve]:
                     action = reserve
+                elif rush and tick >= build_tick and not counts[factory] and factory in u['options']:
+                    action = factory
                 elif free and mines < 12 and (tick < 17000 or cash > 2400 or mines < 5):
                     action = 'extractorT1'
                 elif tick >= (6300 if self.island else 12000) and not counts['airFactory']:
@@ -295,6 +304,8 @@ class Squadron:
                     action = 'attackSubmarine'
                 else:
                     action = 'battleShip'
+            elif role == 'landFactory' and rush:
+                action = 'hoverTank' if self.terrain and self.terrain.water > .1 else 'c_tank'
             elif role == 'landFactory' and (mines > 7 or tick > 11000):
                 if drop and counts['dropship'] and not counts['c_tank'] and not self.loaded:
                     action = 'c_tank'
@@ -308,6 +319,8 @@ class Squadron:
                     action = 'c_artillery'
                 else:
                     action = 'heavyTank'
+            elif role == 'airFactory' and rush:
+                action = 'lightGunship' if 'lightGunship' in u['options'] else 'c_helicopter'
             elif role == 'airFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
                 if 'upgrade:110' in u['options']:
                     action = 'upgrade:110'
@@ -350,7 +363,7 @@ class Squadron:
             if special:
                 orders.extend(self.special_orders(player['team'], own, enemy))
             troops = [u for u in own if u['id'] != self.passenger]
-            orders.extend(self.maneuver(player['team'], troops, enemy, wave, tick))
+            orders.extend(self.maneuver(player['team'], troops, enemy, 4 * group if rush else wave, tick))
         return orders
 
     def special_orders(self, team, own, enemy):
