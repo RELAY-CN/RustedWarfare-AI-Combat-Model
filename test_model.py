@@ -112,3 +112,25 @@ def test_live_never_steps(monkeypatch):
     args = SimpleNamespace(live=True, collect=None, ticks=120, weights=WEIGHTS)
     asyncio.run(play(live, 'live', None, args, teacher))
     assert 5180 == live.tick
+
+
+def test_tactical_weights_and_seats():
+    from tactical import SIZE, Squadron
+    from evolve import score
+
+    with pytest.raises(ValueError):
+        Squadron(np.full(SIZE, np.nan))
+    weights = np.zeros(SIZE)
+    first = Squadron(weights)
+    weights2 = weights.copy()
+    weights2[-7] = -2
+    second = Squadron(weights2)
+    assert first.plan(np.zeros(7))[0] > second.plan(np.zeros(7))[0]
+    unit = dict(id=7, side='own', type='builder', x=200, y=100,
+                building=False, options={'extractorT1': 700})
+    state = dict(tick=0, width=2000, height=2000, resources=[[230, 100]])
+    player = dict(team=4, credits=700, units=[unit])
+    assert [dict(team=4, unit=7, kind='build', type='extractorT1', x=230, y=100)] == first.orders(state, player, None)
+    assert not second.pending and not second.tried
+    assert score(dict(result='victory', damage=0, building_damage=0)) > score(
+        dict(result='timeout', damage=1e9, building_damage=1e9))

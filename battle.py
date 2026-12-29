@@ -3,6 +3,8 @@ import argparse
 import asyncio
 from collections import Counter
 import json
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from time import perf_counter
 
@@ -30,7 +32,15 @@ async def play(host, mode, name, args, policy):
     if not args.live and (len(state['players']) != seats
                           or list(state['opponents'].values()) != [args.difficulty] * enemies):
         raise RuntimeError('实机人数或难度不符')
-    commanders = {p['team']: Commander() for p in state['players']}
+    tactical = not args.collect and args.weights.suffix == '.npy'
+    if tactical:
+        import numpy as np
+        from tactical import Squadron
+        archive = BytesIO()
+        np.save(archive, policy, allow_pickle=False)
+        commanders = {p['team']: Squadron(policy) for p in state['players']}
+    else:
+        commanders = {p['team']: Commander() for p in state['players']}
     issued = Counter()
     choices = Counter()
     samples = []
@@ -59,6 +69,8 @@ async def play(host, mode, name, args, policy):
         for player in state['players']:
             soldiers += sum(u['side']=='own' and u['combat'] for u in player['units'])
             orders.extend(commanders[player['team']].orders(state, player, choose))
+        if tactical:
+            choices.update(o.get('type', o['kind']) for o in orders)
         peak = max(peak, soldiers)
         # 大军团分批进入同一单机 tick，仅最后一批推进模拟。
         while len(orders) > 512:
@@ -68,7 +80,7 @@ async def play(host, mode, name, args, policy):
             orders = orders[512:]
         issued.update(o['team'] for o in orders)
         previous = state['tick']
-        ticks = 0 if args.live else min(300, args.ticks - (previous - start))
+        ticks = 0 if args.live else min(180 if tactical else 300, args.ticks - (previous - start))
         state = await host.call('map-model-act', orders=orders, ticks=ticks)
         accepted += state['accepted']
         if state['tick'] > previous:
@@ -84,15 +96,25 @@ async def play(host, mode, name, args, policy):
                   policy='teacher' if args.collect else args.weights.name, issued=issued,
                   accepted=accepted, peak_army=peak, decisions=choices,
                   mean_us=round(elapsed*1e6/max(1,sum(choices.values())),2))
+    if tactical:
+        report.pop('mean_us')
+        report.update(parameters=policy.size, sha256=sha256(archive.getvalue()).hexdigest(),
+                      teams=list(commanders), damage=sum(c.damage for c in commanders.values()),
+                      building_damage=sum(c.building_damage for c in commanders.values()))
     print(json.dumps(report), flush=True)
     if args.collect:
         with args.collect.open('a', encoding='utf8') as file:
             print(json.dumps(dict(report=report, samples=samples)), file=file)
 
+    return report
+
 
 async def main(args):
     if args.collect:
         policy = teacher
+    elif args.weights.suffix == '.npy':
+        import numpy as np
+        policy = np.load(args.weights, allow_pickle=False)
     else:
         from network import load
         policy = load(args.weights)

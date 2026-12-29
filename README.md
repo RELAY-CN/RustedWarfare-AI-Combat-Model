@@ -65,3 +65,15 @@ python -m pytest -q
 | 9v1 | Wetlands | 17893 | 33 | 负 |
 
 `evaluation.jsonl` 保存上述六局。`holdout.jsonl` 是训练样本之外六张双人地图的难度 3 结果，六局均败。`ladder.jsonl` 是 Fire Bridge 不同难度单次试跑，-2 获胜，-1 在 120000 tick 超时，0、1、2、3 均告负。`live.jsonl` 记录同机双客户端私有房间内两次限时接管，第二次观察到三架作战飞机。联机未对公网进行测试。
+
+## 实机战术训练（实验）
+
+`evolve.py` 在专用单机宿主上以难度 3 训练 263 参数双隐层网络。输入包括资金、矿区发展、当前机群规模和可见威胁，输出控制出击规模、驻防投入、工厂数量、科技时机、矿区升级门槛、护航和轰炸机配比。选址、集火和下单由 `tactical.py` 执行。每代评估 6 组权重，以最高分两组的均值更新下一代。胜局得分优先，其余按连续可见的敌方掉血量评分，建筑权重更高。掉血可能来自友军。每代只跑一个赛制，按 `--modes` 顺序轮换。
+
+```powershell
+python evolve.py runs/first --map 'Nuclear war' --generations 3
+python evolve.py runs/second --resume runs/first/elite-0.npy --seed 103 --modes 1v1 2v2 3v3 4v4 5v5 9v1
+python battle.py --weights runs/first/elite-0.npy --modes 1v1 --map 'Nuclear war' --ticks 180000
+```
+
+每次使用新目录。`games.jsonl` 逐局记录实际难度、席位、指令和终局，`代号-序号.npy` 对应参赛权重，`elite-代号.npy` 为更新结果。遇到胜局时训练提前退出，使用该行 `policy` 所指的文件独立复测。联机沿用 `battle.py --live --weights <文件.npy>`。模型文件是候选参数，胜负以独立实机结果为准。
