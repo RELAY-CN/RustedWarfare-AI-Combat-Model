@@ -383,3 +383,74 @@ def test_rich_expansion_preserves_upgrade_budget():
     own[3 + 7]['options'] = {'extractorT3': 3000}
     orders = squad.orders(state, dict(team=0, credits=6200, units=own), None)
     assert ['extractorT3'] == [o['type'] for o in orders]
+
+
+def test_crossing_counts_only_mobile_attackers_and_leaves_a_garrison():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=1600, tick=0,
+                 resources=[[100 + 40*i, 200] for i in range(10)] + [[1800, 1400]],
+                 terrain=dict(cols=100, rows=80, cells=('b'*30 + 'c'*40 + 'b'*30)*80))
+    squad.deploy(state, [dict(type='commandCenter', x=100, y=100)])
+    assert squad.rich and squad.terrain.reachable((500, 200))
+    assert not squad.terrain.reachable((1800, 1400))
+    army = [dict(id=i, type='heavyTank', x=130, y=100) for i in range(15)]
+    army += [dict(id=16, type='gunShip', x=150, y=100)]
+    orders = list(squad.maneuver(0, army, [], 12, 32400))
+    assert squad.first_push is None
+    assert all(o['x'] < 600 for o in orders)
+    army += [dict(id=i, type='heavyHoverTank', x=150, y=100) for i in range(17, 28)]
+    orders = list(squad.maneuver(0, army, [], 12, 32760))
+    assert 32760 == squad.first_push
+    assert all(o['x'] < 600 for o in orders[:15])
+    assert all(o['x'] > 1400 for o in orders[15:])
+    landed = dict(id=28, type='c_tank', x=1550, y=1300)
+    assert list(squad.maneuver(0, army + [landed], [], 12, 33120))[-1]['x'] > 1400
+
+
+def test_silo_saving_survives_a_coastal_contact_and_pays_for_ammunition():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=32400, resources=[[100 + 40*i, 200] for i in range(10)],
+                 terrain=dict(cols=100, rows=100, cells='b'*10000))
+    roles = ['commandCenter', 'builder', 'airFactory'] + ['extractorT3']*10
+    units = [dict(id=i, type=role, side='own', building=role!='builder', progress=1, x=100, y=100)
+             for i, role in enumerate(roles)]
+    for u, (x, y) in zip(units[3:], state['resources']):
+        u.update(x=x, y=y)
+    units[1]['options'] = {'fabricatorT1': 2200}
+    units[2]['options'] = {'gunShip': 800, 'heavyInterceptor': 1200}
+    units += [dict(id=50, type='battleShip', side='enemy', x=800, y=100, building=False, hp=1000),
+              dict(id=51, type='extractorT2', side='enemy', x=1900, y=1900, building=True, hp=1000)]
+    player = dict(team=0, credits=44700, units=units)
+    assert [] == squad.orders(state, player, None)
+    units[1]['options']['nukeLauncherC'] = 45000
+    player['credits'] = 45100
+    orders = squad.orders(state, player, None)
+    assert ['nukeLauncherC'] == [o['type'] for o in orders]
+    units[1]['busy'] = True
+    assert [] == squad.orders(state, player, None)
+    silo = dict(units[0], id=52, type='nukeLauncherC', ammo=0, options={'upgrade:_0': 11000})
+    units.append(dict(silo, x=orders[0]['x'], y=orders[0]['y']))
+    player['credits'] = 11000
+    assert ['upgrade:_0'] == [o['type'] for o in squad.orders(state, player, None)]
+
+
+def test_evolution_prioritizes_real_building_damage_over_stationary_rendezvous():
+    from evolve import score
+    report = dict(result='defeat', damage=500, building_damage=0, joint_steps=100)
+    assert score(dict(report, building_damage=500, joint_steps=0)) > score(report)
+
+
+def test_nearby_launcher_is_remembered_and_silos_save_independently():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=32400, resources=[])
+    base = dict(id=1, type='commandCenter', side='own', x=100, y=100, building=True)
+    units = [base, dict(base, id=2, type='nukeLauncherC', ammo=0),
+             dict(base, id=3, type='antiNukeLauncherC', ammo=0, options={'upgrade:_0': 4000}),
+             dict(base, id=4, type='airFactory', options={'heavyInterceptor': 1200}),
+             dict(base, id=5, type='nukeLauncherC', side='enemy', hp=1000, x=510)]
+    orders = squad.orders(state, dict(team=0, credits=8000, units=units), None)
+    assert ['upgrade:_0'] == [order['type'] for order in orders]
+    assert ('nukeLauncherC', 32400) == squad.targets[(510, 100)]

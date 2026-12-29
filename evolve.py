@@ -13,7 +13,7 @@ from tactical import SIZE, decode, expand
 def score(report):
     # 以引擎胜负为第一目标，次级奖励偏向摧毁敌方产能。
     pressure = .15 * report['damage'] + 6 * report['building_damage']
-    pressure += 1000 * min(30, report.get('joint_steps', 0))
+    pressure += 30 * min(10, report.get('joint_steps', 0))
     return 10 * (report['result'] == 'victory') + pressure / (pressure + 100000)
 
 
@@ -33,8 +33,9 @@ async def train(args):
             population = []
             mode = args.modes[generation % len(args.modes)]
             for index in range(6):
-                noise = rng.normal(0, max(.07, .28 * .94**generation), SIZE)
-                candidate = center + noise if index else center
+                # 每代保留原中心，扰动时略微收缩权重，避免长期接力使 tanh 饱和。
+                noise = rng.normal(0, max(.07, .20 * .94**generation), SIZE)
+                candidate = .97 * center + noise if index else center
                 args.weights = args.output / f'{generation}-{index}.npy'
                 np.save(args.weights, candidate)
                 result = await play(host, mode, args.map or SCENARIOS[mode], args, candidate)
