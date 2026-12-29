@@ -85,6 +85,7 @@ class Squadron:
         self.home = None
         self.terrain = None
         self.confirmed = Counter()
+        self.transport_factory = None
         self.passenger = None
         self.landing = None
         self.loaded = False
@@ -93,6 +94,8 @@ class Squadron:
         self.tried = {}
         self.attempt = 0
         self.attack = False
+        self.rich = False
+        self.push_deadline = 14400
         self.opening = None
         self.dock_attempt = 0
         self.next_dock = 0
@@ -138,6 +141,8 @@ class Squadron:
         resources = self.terrain.mines if self.terrain else state['resources']
         local = sum(distance(self.home, q) < 600 for q in resources)
         self.rich = local >= 8
+        if self.rich:
+            self.push_deadline = state.get('tick', 0) + 32400
         self.workers = min(5, max(2, local))
         # 从对角出生位附近的密集矿区切入，避免先绕到无人侧翼。
         pools = [p for p in state['resources'] if distance(p, self.home) > 950]
@@ -220,7 +225,8 @@ class Squadron:
             factory = 'airFactory' if self.island or bomb >= .6 else 'landFactory'
             self.opening = factory, int(360 * (tech - 2)), max(2, round(wave / 6))
         factory, build_tick, group = self.opening
-        rush = not self.rich and tick < 10800
+        rush = not self.rich and tick < 6300
+        air_ready = advanced >= 3 if self.rich else tick >= (6300 if self.island else 12000)
         orders = []
         special = self.terrain is not None
         threatened = any(u['type'] == 'nukeLauncherC' for u in enemy)
@@ -230,6 +236,9 @@ class Squadron:
         elif special and advanced >= max(6, tech) and len(wing) >= guard and not counts['nukeLauncherC']:
             reserve = 'nukeLauncherC'
         drop = special and self.terrain.fields and advanced >= tech / 2 and counts['landFactory']
+        # 只跟踪接单机场，队列清空或机场被摧毁后允许其他机场补产。
+        if not any(u['id'] == self.transport_factory and u.get('queued') for u in own):
+            self.transport_factory = None
         occupied = [point(u) for u in player['units'] if u['building']]
         for u in own:
             if u.get('busy') and u['id'] in self.pending:
@@ -239,7 +248,12 @@ class Squadron:
                     counts[action] += 1
         free = [tuple(q) for q in state['resources'] if distance(self.home, q) < (550 if self.island else 1150)
                 and (not self.terrain or tuple(q) in self.terrain.mines)
-                and tick >= self.tried.get(tuple(q), 0) and all(distance(q, b) > 28 for b in occupied)]
+                and all(distance(q, b) > 28 for b in occupied)]
+        # 敌人离开视野后仍给前线矿点留出撤离时间，避免连续派出工程车。
+        for q in free:
+            if any(distance(q, point(v)) < 360 for v in enemy):
+                self.tried[q] = tick + 3600
+        free = [q for q in free if tick >= self.tried.get(q, 0)]
         # 先给经济升级留款，再按同一席位的剩余预算下单。
         for u in sorted(own, key=lambda v: (not v['type'].startswith('extractor'), v['type'] != 'builder')):
             if u.get('busy') or u.get('queued') or not u.get('options'):
@@ -254,15 +268,16 @@ class Squadron:
                     action = factory
                 elif free and mines < 12 and (tick < 17000 or cash > 2400 or mines < 5):
                     action = 'extractorT1'
-                elif tick >= (6300 if self.island else 12000) and not counts['airFactory']:
+                elif air_ready and not counts['airFactory']:
                     action = 'airFactory'
-                elif tick >= 9000 and aa < (2 if tick >= 14500 else 1):
+                elif tick >= (9000 if self.rich else 6300) and aa < (2 if tick >= 14500 else 1):
                     action = 'c_antiAirTurret'
                 elif tick >= 8000 and not counts['landFactory']:
                     action = 'landFactory'
                 elif tick >= 9300 and guns < 2:
                     action = 'c_turret_t1'
                 elif (tick >= self.next_dock and self.dock_attempt < 30 and cash > 1800
+                      and (not self.rich or advanced >= 7)
                       and counts['seaFactory'] < (2 if advanced >= 8 else 1) and tick > 9000 + 1000 * tech):
                     action = 'seaFactory'
                 elif advanced >= 5 and aa < 4 and cash > 2300:
@@ -314,11 +329,11 @@ class Squadron:
             elif role == 'landFactory' and (mines > 7 or tick > 11000):
                 if drop and counts['dropship'] and not counts['c_tank'] and not self.loaded:
                     action = 'c_tank'
-                elif tick < 13500 and 'hoverTank' in u['options']:
+                elif not self.rich and tick < 13500 and 'hoverTank' in u['options']:
                     action = 'hoverTank'
                 elif 'upgrade:110' in u['options']:
                     action = 'upgrade:110'
-                elif counts['seaFactory']:
+                elif counts['seaFactory'] and (not self.rich or counts['heavyTank'] >= 4):
                     action = 'heavyHoverTank'
                 elif counts['heavyTank'] > guard and counts['c_artillery']*4 < counts['heavyTank']:
                     action = 'c_artillery'
@@ -329,7 +344,8 @@ class Squadron:
             elif role == 'airFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
                 if 'upgrade:110' in u['options']:
                     action = 'upgrade:110'
-                elif drop and not counts['dropship'] and len(wing) >= 2 and 'dropship' in u['options']:
+                elif (drop and not counts['dropship'] and self.transport_factory is None
+                      and len(wing) >= 2 and 'dropship' in u['options']):
                     action = 'dropship'
                 elif counts['heavyInterceptor'] * escort < counts['gunShip'] + counts['bomber'] + bool(nearby):
                     action = 'heavyInterceptor'
@@ -360,6 +376,8 @@ class Squadron:
                 self.pending[u['id']] = action, site
                 occupied.append(site)
                 order.update(kind='build', x=site[0], y=site[1])
+            if action == 'dropship':
+                self.transport_factory = u['id']
             orders.append(order)
             counts[action] += 1
             cash -= u['options'][action]
@@ -437,11 +455,14 @@ class Squadron:
         for u in enemy:
             if u['building'] and distance(self.home, point(u)) > 500:
                 self.targets[point(u)] = (u['type'], tick)
+        # 富矿地图先集结主力，残部回撤补充，限时重新出击。
+        if self.rich and self.attack and len(army) < wave / 4:
+            self.attack = False
+            self.push_deadline = tick + 14400
         if not army:
             self.attack = False
             return
-        # 限时出击，后续增援直接赴前线，避免舰队与陆军长期留守基地。
-        if len(army) >= wave / 4 or tick >= 14400:
+        if len(army) >= (wave if self.rich else wave / 4) or tick >= self.push_deadline:
             self.attack = True
         aim = self.route[self.index]
         if self.attack:

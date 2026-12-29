@@ -285,3 +285,50 @@ def test_sparse_mines_scout_diagonally_and_avoid_builder_spam():
     units = [base, dict(base, id=2, type='builder', options={}), dict(base, id=3, type='builder', options={})]
     assert [] == squad.orders(state, dict(team=0, credits=1500, units=units), None)
     assert (1850, 290) == squad.route[0]
+
+
+def test_avoid_rebuilding_under_fire_and_limit_light_raids():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2400, height=2400, tick=7200, resources=[[1110, 1110]])
+    builder = dict(id=1, type='builder', side='own', x=550, y=2110, building=False,
+                   options={'extractorT1': 700, 'c_antiAirTurret': 600})
+    factory = dict(builder, id=2, type='airFactory', building=True, options={'lightGunship': 250})
+    enemy = dict(builder, id=3, type='hoverTank', side='enemy', x=1150, y=1150, hp=100)
+    player = dict(team=0, credits=1100, units=[builder, factory, enemy])
+    assert ['c_antiAirTurret'] == [o['type'] for o in squad.orders(state, player, None)]
+    player['units'].pop()
+    state['tick'] += 180
+    assert 'extractorT1' not in [o['type'] for o in squad.orders(state, player, None)]
+    state['tick'] += 3600
+    assert 'extractorT1' == squad.orders(state, player, None)[0]['type']
+
+
+def test_rich_map_regroups_after_first_wave():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    squad.deploy(dict(width=2000, height=2000, resources=[[110 + 50*i, 200] for i in range(10)]),
+                 [dict(type='commandCenter', x=100, y=100)])
+    army = [dict(id=i, type='gunShip', x=200, y=200) for i in range(15)]
+    assert 1900 == next(squad.maneuver(0, army, [], 15, 18000))['x']
+    assert squad.stage[0] == next(squad.maneuver(0, army[:2], [], 15, 18360))['x']
+    assert 1900 == next(squad.maneuver(0, army[:2], [], 15, 36000))['x']
+
+
+def test_transport_queue_is_shared_by_air_factories():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=1800, height=1800, tick=21600, resources=[],
+                 terrain=dict(cols=90, rows=90, cells='b'*8100))
+    roles = ['commandCenter', 'landFactory', 'airFactory', 'airFactory'] + ['gunShip']*6 + ['extractorT3']*4
+    own = [dict(id=i, type=role, x=100, y=100, side='own', building=role!='gunShip', progress=1,
+                options={'dropship': 800, 'gunShip': 800} if role == 'airFactory' else {})
+           for i, role in enumerate(roles)]
+    player = dict(team=0, credits=8000, units=own)
+    assert 1 == sum(o.get('type') == 'dropship' for o in squad.orders(state, player, None))
+    own[2]['queued'] = 1
+    state['tick'] += 180
+    assert 0 == sum(o.get('type') == 'dropship' for o in squad.orders(state, player, None))
+    own.pop(2)
+    state['tick'] += 180
+    assert 1 == sum(o.get('type') == 'dropship' for o in squad.orders(state, player, None))
