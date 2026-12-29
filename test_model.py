@@ -134,3 +134,39 @@ def test_tactical_weights_and_seats():
     assert not second.pending and not second.tried
     assert score(dict(result='victory', damage=0, building_damage=0)) > score(
         dict(result='timeout', damage=1e9, building_damage=1e9))
+
+
+def test_joint_push_and_escort():
+    from tactical import Squadron, SIZE
+    squad = Squadron(np.zeros(SIZE))
+    squad.home = (100, 100)
+    squad.route = [(100, 1900)]
+    army = [dict(id=i, type=role, x=100, y=900) for i, role in
+            enumerate(('battleShip', 'heavyHoverTank', 'gunShip'))]
+    army[2]['x'] = 1100
+    orders = list(squad.maneuver(4, army, [], 30, 21600))
+    assert 0 == squad.joint_ticks
+    assert 21600 == squad.first_push
+    assert [1900, 1900, 900] == [order['y'] for order in orders]
+    army[2]['x'] = 200
+    orders = list(squad.maneuver(4, army, [], 30, 21960))
+    assert 1 == squad.joint_ticks
+    assert all(order['team'] == 4 and order['y'] == 1900 for order in orders)
+    army[2]['x'] = 1100
+    orders = list(squad.maneuver(4, army, [], 30, 22680))
+    assert 1900 == orders[2]['y']
+    assert 1 == squad.joint_ticks
+
+
+def test_attack_deadline_and_reinforcements():
+    from tactical import Squadron, SIZE
+    squad = Squadron(np.zeros(SIZE))
+    squad.home = (100, 100)
+    squad.stage = (200, 200)
+    squad.route = [(100, 1900)]
+    army = [dict(id=1, type='hoverTank', x=100, y=100)]
+    assert 200 == list(squad.maneuver(0, army, [], 34, 14040))[0]['y']
+    assert 1900 == list(squad.maneuver(0, army, [], 34, 14400))[0]['y']
+    assert [] == list(squad.maneuver(0, [], [], 34, 14760))
+    assert 1900 == list(squad.maneuver(0, army, [], 34, 15120))[0]['y']
+    assert 14400 == squad.first_push

@@ -99,6 +99,9 @@ async def play(host, mode, name, args, policy):
     if tactical:
         report.pop('mean_us')
         report.update(parameters=policy.size, sha256=sha256(archive.getvalue()).hexdigest(),
+                      front={seat: c.front for seat, c in commanders.items()},
+                      joint_steps=sum(c.joint_ticks for c in commanders.values()),
+                      first_push={seat: c.first_push for seat, c in commanders.items()},
                       teams=list(commanders), damage=sum(c.damage for c in commanders.values()),
                       building_damage=sum(c.building_damage for c in commanders.values()))
     print(json.dumps(report), flush=True)

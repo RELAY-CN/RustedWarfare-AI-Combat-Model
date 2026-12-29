@@ -12,7 +12,8 @@ from tactical import SIZE, decode
 
 def score(report):
     # 以引擎胜负为第一目标，次级奖励偏向摧毁敌方产能。
-    pressure = report['damage'] + 4 * report['building_damage']
+    pressure = .15 * report['damage'] + 6 * report['building_damage']
+    pressure += 1000 * min(30, report.get('joint_steps', 0))
     return 10 * (report['result'] == 'victory') + pressure / (pressure + 100000)
 
 

@@ -1,4 +1,4 @@
-"""通过真实对局优化经济和空军战术的双隐层策略。"""
+"""通过真实对局优化经济和海陆空协同的双隐层策略。"""
 from collections import Counter
 from math import cos, sin
 
@@ -11,6 +11,8 @@ AIR = {'c_helicopter', 'gunShip', 'bomber', 'heavyInterceptor', 'c_interceptor',
 AA = {'c_antiAirTurret', 'c_antiAirTurretT2', 'antiAirTurretFlak', 'missileTank',
       'aaBeamGunship', 'heavyAAShip', 'mechMissile', 'mechHeavyMissile'}
 WING = {'heavyInterceptor', 'gunShip', 'bomber'}
+FLEET = {'battleShip', 'missileShip', 'attackSubmarine', 'heavyBattleship', 'heavyAAShip'}
+ARMOR = {'heavyTank', 'hoverTank', 'heavyHoverTank', 'c_artillery'}
 SHAPES = ((7, 12), (12,), (12, 8), (8,), (8, 7), (7,))
 SIZE = sum(int(np.prod(shape)) for shape in SHAPES)
 
@@ -35,6 +37,13 @@ class Squadron:
         self.tried = {}
         self.attempt = 0
         self.attack = False
+        self.dock_attempt = 0
+        self.next_dock = 0
+        self.first_push = None
+        self.joint_ticks = 0
+        self.lead_position = None
+        self.lead_tick = 0
+        self.front = Counter()
         self.last = -1000
         self.route = []
         self.index = 0
@@ -58,6 +67,20 @@ class Squadron:
         self.route = [(x, opposite[1]), opposite, (opposite[0], y)]
         self.route.extend(sorted(state['resources'], key=lambda p: -distance(p, self.home)))
         self.stage = (.78*x + .11*state['width'], .78*y + .11*state['height'])
+
+    def dock(self, state, occupied):
+        # 从基地朝地图中心搜索海岸，限制无水地图上的尝试次数。
+        for index in range(self.dock_attempt, 30):
+            self.dock_attempt = index + 1
+            dx = 355 + 80 * ((index + 1) % 5 - 1)
+            dy = 400 + 80 * ((index // 5 + 1) % 6 - 1)
+            x, y = self.home
+            x += dx if x < state['width']/2 else -dx
+            y += dy if y < state['height']/2 else -dy
+            if (60 < x < state['width']-60 and 60 < y < state['height']-60
+                    and all(distance((x, y), b) > 76 for b in occupied)):
+                return x, y
+        return None
 
     def site(self, state, occupied):
         for _ in range(100):
@@ -116,17 +139,22 @@ class Squadron:
             if role == 'builder':
                 if free and mines < 12 and (tick < 17000 or cash > 2400 or mines < 5):
                     action = 'extractorT1'
-                elif tick >= 9000 and guns < 2:
-                    action = 'c_turret_t1'
+                elif tick >= 6200 and not counts['airFactory']:
+                    action = 'airFactory'
                 elif tick >= 9000 and aa < 1:
                     action = 'c_antiAirTurret'
-                elif tick >= 10000 and not counts['landFactory']:
+                elif tick >= 8000 and not counts['landFactory']:
                     action = 'landFactory'
-                elif advanced >= min(tech, 5) and counts['airFactory'] < factories and cash > 2100:
+                elif tick >= 11500 and guns < 1:
+                    action = 'c_turret_t1'
+                elif (tick >= self.next_dock and self.dock_attempt < 30 and cash > 1800
+                      and counts['seaFactory'] < (2 if advanced >= 6 else 1) and tick > 12500):
+                    action = 'seaFactory'
+                elif advanced >= tech / 3 and counts['airFactory'] < factories and cash > 2100:
                     action = 'airFactory'
                 elif advanced >= 5 and aa < 4 and cash > 2300:
                     action = 'c_antiAirTurret'
-                elif advanced >= 5 and guns < 5 and cash > 2800:
+                elif advanced >= 5 and guns < 2 and cash > 2800:
                     action = 'c_turret_t1'
                 elif advanced >= 6 and counts['laserDefence'] < 2 and cash > 3000:
                     action = 'laserDefence'
@@ -140,7 +168,7 @@ class Squadron:
                 action = 'builder'
             elif role == 'extractorT1' and cash > (1300 if tick < 14000 else 2400) and (mines >= threshold or not free or tick > 11000):
                 action = 'extractorT2'
-            elif role == 'extractorT2' and cash > 3900 and (tick < 16000 or counts['heavyTank'] >= 3 or cash > 6500):
+            elif role == 'extractorT2' and cash > 3900 and (tick < 16000 or counts['heavyTank'] + counts['heavyHoverTank'] >= 3 or cash > 6500):
                 action = 'extractorT3'
             elif role == 'extractorT3' and cash > 13500 and len(wing) > 12:
                 action = 'extractorT3_overclocked'
@@ -154,12 +182,30 @@ class Squadron:
                 action = 'fabricatorT2'
             elif role == 'fabricatorT2' and cash > 8500:
                 action = 'fabricatorT3'
-            elif role == 'landFactory' and counts['heavyTank'] < guard and (mines > 7 or tick > 11000):
-                action = 'upgrade:110' if 'upgrade:110' in u['options'] else 'heavyTank'
-            elif role == 'airFactory':
-                if 'upgrade:110' in u['options']:
+            elif role == 'seaFactory':
+                if counts['missileShip'] * (1 + guard / 6) <= counts['battleShip']:
+                    action = 'missileShip'
+                elif counts['attackSubmarine'] * 3 < counts['battleShip']:
+                    action = 'attackSubmarine'
+                else:
+                    action = 'battleShip'
+            elif role == 'landFactory' and (mines > 7 or tick > 11000):
+                if tick < 13500 and 'hoverTank' in u['options']:
+                    action = 'hoverTank'
+                elif 'upgrade:110' in u['options']:
                     action = 'upgrade:110'
-                elif counts['heavyInterceptor'] * escort < counts['gunShip'] + counts['bomber']:
+                elif counts['seaFactory']:
+                    action = 'heavyHoverTank'
+                elif counts['heavyTank'] > guard and counts['c_artillery']*4 < counts['heavyTank']:
+                    action = 'c_artillery'
+                else:
+                    action = 'heavyTank'
+            elif role == 'airFactory':
+                if tick < 14000 and 'gunShip' in u['options']:
+                    action = 'gunShip'
+                elif 'upgrade:110' in u['options']:
+                    action = 'upgrade:110'
+                elif counts['heavyInterceptor'] * escort < counts['gunShip'] + counts['bomber'] + bool(nearby):
                     action = 'heavyInterceptor'
                 elif counts['bomber'] < counts['gunShip'] * bomb:
                     action = 'bomber'
@@ -177,7 +223,11 @@ class Squadron:
                     self.tried[site] = tick + 2700
                     mines += 1
                 else:
-                    site = self.site(state, occupied)
+                    if action == 'seaFactory':
+                        self.next_dock = tick + 540
+                        site = self.dock(state, occupied)
+                    else:
+                        site = self.site(state, occupied)
                     if site is None:
                         continue
                 self.pending[u['id']] = action, site
@@ -188,33 +238,57 @@ class Squadron:
             cash -= u['options'][action]
         if tick - self.last >= 360:
             self.last = tick
-            orders.extend(self.maneuver(player['team'], wing, own, enemy, nearby, wave))
+            orders.extend(self.maneuver(player['team'], own, enemy, wave, tick))
         return orders
 
-    def maneuver(self, team, wing, own, enemy, nearby, wave):
-        if len(wing) >= wave:
-            self.attack = True
-        elif len(wing) < wave / 4:
+    def maneuver(self, team, own, enemy, wave, tick):
+        army = [u for u in own if u['type'] in WING | ARMOR | FLEET]
+        if not army:
             self.attack = False
+            return
+        # 限时出击，后续增援直接赴前线，避免舰队与陆军长期留守基地。
+        if len(army) >= wave / 4 or tick >= 14400:
+            self.attack = True
         aim = self.route[self.index]
-        if any(distance(point(u), aim) < 150 for u in wing):
-            self.index = (self.index + 1) % len(self.route)
+        buildings = [u for u in enemy if u['building'] and distance(self.home, point(u)) > 500]
         if self.attack:
-            buildings = [u for u in enemy if u['building']]
+            if self.first_push is None:
+                self.first_push = tick
             if buildings:
                 aim = point(min(buildings, key=lambda u: (u['type'] != 'commandCenter', distance(point(u), aim))))
+            elif any(distance(point(u), aim) < 165 for u in army):
+                self.index = (self.index + 1) % len(self.route)
+                aim = self.route[self.index]
         else:
             aim = self.stage
-        for u in own:
-            if u['type'] not in WING and u['type'] != 'heavyTank':
-                continue
-            tank = u['type'] == 'heavyTank'
-            fighter = u['type'] == 'heavyInterceptor'
-            targets = enemy if self.attack and not tank else nearby
-            local = [v for v in targets if (v['type'] in AIR) == fighter and distance(point(u), point(v)) < 400]
+        ships = [u for u in army if u['type'] in FLEET]
+        lead = min(ships, key=lambda u: distance(point(u), aim), default=None)
+        # 舰艇受海岸阻挡时，解除护航以免战机反复折返。
+        if lead and (self.lead_position is None or distance(point(lead), self.lead_position) > 100):
+            self.lead_position = point(lead)
+            self.lead_tick = tick
+        at_front = {'sea': [], 'air': [], 'land': []}
+        for u in army:
+            role = u['type']
+            if self.attack and distance(point(u), self.home) > 650:
+                branch = 'sea' if role in FLEET else 'air' if role in WING else 'land'
+                at_front[branch].append(point(u))
+            fighter = role == 'heavyInterceptor'
+            local = [v for v in enemy if (v['type'] in AIR) == fighter
+                     and distance(point(u), point(v)) < (360 if role in FLEET else 240)]
             if local:
                 target = min(local, key=lambda v: (v['type'] not in AA, v['type'] != 'commandCenter', v['hp']))
                 yield dict(team=team, unit=u['id'], kind='focus', target=target['id'])
-            elif not tank or not u.get('busy'):
-                x, y = self.stage if tank else aim
-                yield dict(team=team, unit=u['id'], kind='attack', x=x, y=y)
+            else:
+                # 空军先掩护推进中的舰艇，接近滩头后直接打击岸上目标。
+                destination = aim
+                if (self.attack and role in WING and lead and tick - self.lead_tick < 1080
+                        and distance(point(lead), aim) > 500 and distance(point(u), aim) > distance(point(lead), aim)
+                        and distance(point(u), point(lead)) > 300):
+                    destination = point(lead)
+                yield dict(team=team, unit=u['id'], kind='attack', x=destination[0], y=destination[1])
+        self.front.update(branch for branch, positions in at_front.items() if positions)
+        # 只有同一艘前出舰艇附近同时有陆军和空军才计为协同。
+        if any(all(any(distance(ship, pos) <= 360 for pos in at_front[branch])
+                   for branch in ('air', 'land')) for ship in at_front['sea']):
+            self.joint_ticks += 1
