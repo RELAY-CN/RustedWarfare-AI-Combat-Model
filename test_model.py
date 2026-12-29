@@ -170,3 +170,16 @@ def test_attack_deadline_and_reinforcements():
     assert [] == list(squad.maneuver(0, [], [], 34, 14760))
     assert 1900 == list(squad.maneuver(0, army, [], 34, 15120))[0]['y']
     assert 14400 == squad.first_push
+
+
+def test_coastal_start_reserves_air_support_and_targets_opposite_shore():
+    from tactical import Squadron, SIZE
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=4000, height=3200, tick=6480, resources=[[3410, 610], [530, 1570]])
+    units = [dict(id=i, type=role, x=3430, y=1570, side='own', building=i < 2, options=options)
+             for i, (role, options) in enumerate([
+                 ('commandCenter', {}), ('seaFactory', {'battleShip': 1500}),
+                 ('builder', {'airFactory': 1000, 'extractorT1': 700}), ('missileShip', {})])]
+    orders = squad.orders(state, dict(team=0, credits=2600, units=units), None)
+    assert (570, 1630) == squad.route[0]
+    assert ['airFactory'] == [o['type'] for o in orders if 'type' in o]

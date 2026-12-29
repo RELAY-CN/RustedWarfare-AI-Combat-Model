@@ -64,9 +64,18 @@ class Squadron:
         self.home = point(base)
         x, y = self.home
         opposite = (state['width'] - x, state['height'] - y)
-        self.route = [(x, opposite[1]), opposite, (opposite[0], y)]
-        self.route.extend(sorted(state['resources'], key=lambda p: -distance(p, self.home)))
+        mirrors = [(x, opposite[1]), opposite, (opposite[0], y)]
+        self.route = [p for p in mirrors if distance(p, self.home) > 500] or [opposite]
+        self.route.extend(sorted((p for p in state['resources'] if distance(p, self.home) > 500),
+                                 key=lambda p: -distance(p, self.home)))
+        self.island = any(u['type'] == 'seaFactory' for u in own)
         self.stage = (.78*x + .11*state['width'], .78*y + .11*state['height'])
+        # 先袭扰对岸密集矿区，再沿原路线侦察基地。
+        pools = [p for p in state['resources'] if distance(p, self.home) > 950]
+        if pools and not self.island:
+            target = min(pools, key=lambda p: distance(p, self.route[0]) - 70 * sum(
+                distance(p, q) < 180 for q in pools))
+            self.route.insert(0, target)
 
     def dock(self, state, occupied):
         # 从基地朝地图中心搜索海岸，限制无水地图上的尝试次数。
@@ -86,7 +95,7 @@ class Squadron:
         for _ in range(100):
             self.attempt += 1
             angle = self.attempt * 2.4
-            radius = 110 + 35 * (self.attempt % 11)
+            radius = 100 + 25 * (self.attempt % 5) if self.island else 110 + 35 * (self.attempt % 11)
             x = self.home[0] - radius * sin(angle)
             y = self.home[1] + radius * cos(angle)
             if (60 < x < state['width']-60 and 60 < y < state['height']-60
@@ -127,7 +136,7 @@ class Squadron:
                 if all(distance(site, b) > 40 for b in occupied):
                     occupied.append(site)
                     counts[action] += 1
-        free = [tuple(q) for q in state['resources'] if distance(self.home, q) < 1150
+        free = [tuple(q) for q in state['resources'] if distance(self.home, q) < (550 if self.island else 1150)
                 and tick >= self.tried.get(tuple(q), 0) and all(distance(q, b) > 28 for b in occupied)]
         # 先给经济升级留款，再按同一席位的剩余预算下单。
         for u in sorted(own, key=lambda v: (not v['type'].startswith('extractor'), v['type'] != 'builder')):
@@ -139,36 +148,36 @@ class Squadron:
             if role == 'builder':
                 if free and mines < 12 and (tick < 17000 or cash > 2400 or mines < 5):
                     action = 'extractorT1'
-                elif tick >= 6200 and not counts['airFactory']:
+                elif tick >= (6300 if self.island else 12000) and not counts['airFactory']:
                     action = 'airFactory'
-                elif tick >= 9000 and aa < 1:
+                elif tick >= 9000 and aa < (2 if tick >= 14500 else 1):
                     action = 'c_antiAirTurret'
                 elif tick >= 8000 and not counts['landFactory']:
                     action = 'landFactory'
-                elif tick >= 11500 and guns < 1:
+                elif tick >= 9300 and guns < 2:
                     action = 'c_turret_t1'
                 elif (tick >= self.next_dock and self.dock_attempt < 30 and cash > 1800
-                      and counts['seaFactory'] < (2 if advanced >= 6 else 1) and tick > 12500):
+                      and counts['seaFactory'] < (2 if advanced >= 8 else 1) and tick > 16000):
                     action = 'seaFactory'
-                elif advanced >= tech / 3 and counts['airFactory'] < factories and cash > 2100:
-                    action = 'airFactory'
                 elif advanced >= 5 and aa < 4 and cash > 2300:
                     action = 'c_antiAirTurret'
-                elif advanced >= 5 and guns < 2 and cash > 2800:
-                    action = 'c_turret_t1'
-                elif advanced >= 6 and counts['laserDefence'] < 2 and cash > 3000:
+                elif advanced >= 5 and counts['laserDefence'] < 2 and cash > 3000:
                     action = 'laserDefence'
-                elif advanced >= 6 and counts['repairbay'] < 2 and cash > 3000:
+                elif advanced >= 5 and counts['repairbay'] < 2 and cash > 3000:
                     action = 'repairbay'
+                elif advanced >= tech / 2 and counts['airFactory'] < factories and cash > 2300:
+                    action = 'airFactory'
+                elif advanced >= 7 and counts['landFactory'] < 3 and cash > 3000:
+                    action = 'landFactory'
                 elif cash > 9500:
                     action = 'fabricatorT1'
                 else:
                     continue
-            elif role == 'commandCenter' and (not counts['builder'] or counts['builder'] < 5 and (tick < 9000 or cash > 3500)):
+            elif role == 'commandCenter' and (not counts['builder'] or counts['builder'] < (3 if self.island else 5) and (tick < 9000 or cash > 3500)):
                 action = 'builder'
             elif role == 'extractorT1' and cash > (1300 if tick < 14000 else 2400) and (mines >= threshold or not free or tick > 11000):
                 action = 'extractorT2'
-            elif role == 'extractorT2' and cash > 3900 and (tick < 16000 or counts['heavyTank'] + counts['heavyHoverTank'] >= 3 or cash > 6500):
+            elif role == 'extractorT2' and cash > 3900:
                 action = 'extractorT3'
             elif role == 'extractorT3' and cash > 13500 and len(wing) > 12:
                 action = 'extractorT3_overclocked'
@@ -182,7 +191,10 @@ class Squadron:
                 action = 'fabricatorT2'
             elif role == 'fabricatorT2' and cash > 8500:
                 action = 'fabricatorT3'
-            elif role == 'seaFactory':
+            elif role == 'seaFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
+                # 小岛只有少量矿，先留出机场与首架飞机的预算。
+                if self.island and tick >= 5400 and not wing and cash < 2200 and counts['missileShip']:
+                    continue
                 if counts['missileShip'] * (1 + guard / 6) <= counts['battleShip']:
                     action = 'missileShip'
                 elif counts['attackSubmarine'] * 3 < counts['battleShip']:
@@ -200,10 +212,8 @@ class Squadron:
                     action = 'c_artillery'
                 else:
                     action = 'heavyTank'
-            elif role == 'airFactory':
-                if tick < 14000 and 'gunShip' in u['options']:
-                    action = 'gunShip'
-                elif 'upgrade:110' in u['options']:
+            elif role == 'airFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
+                if 'upgrade:110' in u['options']:
                     action = 'upgrade:110'
                 elif counts['heavyInterceptor'] * escort < counts['gunShip'] + counts['bomber'] + bool(nearby):
                     action = 'heavyInterceptor'
