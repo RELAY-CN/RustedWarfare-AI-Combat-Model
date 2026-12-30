@@ -66,6 +66,16 @@ python -m pytest -q
 
 `evaluation.jsonl` 保存上述六局。`holdout.jsonl` 是训练样本之外六张双人地图的难度 3 结果，六局均败。`ladder.jsonl` 是 Fire Bridge 不同难度单次试跑，-2 获胜，-1 在 120000 tick 超时，0、1、2、3 均告负。`live.jsonl` 记录同机双客户端私有房间内两次限时接管，第二次观察到三架作战飞机。联机未对公网进行测试。
 
+## 最高难度战术获胜（Nuclear war）
+
+`tactical_port.py` 是双港地堡战术变体，`policy-port.npy` 为对应的 299 参数权重（sha256 `1b0687b9…`）。在原版 1.15、难度 3、Nuclear war（4p）1v1 地图上用 `battle.py` 独立进程实机取得引擎 `victory`，记录见 `tactical-port.jsonl`。该战术先造双陆厂抢矿、工程车前出建炮塔与机场，在有 3 座核井和 46,000 资金后造实验陆厂出 `fireBee` 与 `experimentalHoverTank`，其余空军为 `bomber` 与 `heavyInterceptor`。
+
+```powershell
+python battle.py --weights policy-port.npy --tactics port --modes 1v1 --map 'Nuclear war' --ticks 240000 --difficulty 3
+```
+
+6 次实机中 3 胜 1 负 2 超时，胜负受开局随机与敌方实验单位影响，尚不稳定。
+
 ## 实机战术训练（实验）
 
 `evolve.py` 在专用单机宿主上以难度 3 训练 299 参数双隐层网络。兼容旧版 263 参数权重，续训时新增输入的投影初始为零。输入包括水域占比、陆路可达矿点数、是否有船厂候选位置、资金、矿区发展、当前机群规模和可见威胁，输出控制出击规模、舰队与火炮配比、机场数量、科技时机、矿区升级门槛、护航和轰炸机配比。每代评估 6 组权重，以最高分两组的均值更新下一代。引擎胜局得分优先，次级奖励来自连续可见的敌军掉血、建筑损伤和前线会合。掉血可能来自友军。每代只跑一个赛制，按 `--modes` 顺序轮换。
