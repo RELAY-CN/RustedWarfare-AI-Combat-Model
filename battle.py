@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 from collections import Counter
+from contextlib import nullcontext
 import json
 from hashlib import sha256
 from io import BytesIO
@@ -10,12 +11,34 @@ from time import perf_counter
 
 from rw_ai_mcp.transport import GameConnection
 from commander import ACTIONS, Commander, teacher
+from fronts import Fronts
+from roster import load_roster
 
 SCENARIOS = {'1v1': 'Fire Bridge', '2v2': 'Desert (4p)', '3v3': 'Crossing (6p)',
              '4v4': 'Interlocked (8p)', '5v5': 'Crossing Large (10p)', '9v1': 'Wetlands (10p)'}
 
 
 async def play(host, mode, name, args, policy):
+    tactical = not args.collect and args.weights.suffix == '.npy'
+    tactics = getattr(args, 'tactics', 'main')
+    if tactics != 'main' and not tactical:
+        raise ValueError('port 和 flex 需要对应的 .npy 战术权重')
+    # 先检查权重，避免错误参数也替换当前战局。每局共享线程池，只在主线程发 RPC。
+    if tactical:
+        if tactics == 'flex':
+            import tactical_flex as model
+        elif tactics == 'port':
+            import tactical_port as model
+        else:
+            import tactical as model
+        model.decode(policy)
+    else:
+        model = None
+    with Fronts() if tactics != 'main' else nullcontext() as fronts:
+        return await _match(host, mode, name, args, policy, model, fronts)
+
+
+async def _match(host, mode, name, args, policy, model, fronts):
     if args.live:
         await host.call('joinLive')
         scenario = 'live'
@@ -28,21 +51,19 @@ async def play(host, mode, name, args, policy):
         enemies, seats = map(int, mode.split('v'))
         await host.call('start', scenario_id=scenario, difficulty=args.difficulty,
                         ai_count=enemies + seats - 1, allied_ai_count=seats - 1)
-    tactical = not args.collect and args.weights.suffix == '.npy'
+    tactical = model is not None
     state = await host.call('map-model-act', orders=[], ticks=0, terrain=tactical)
     if not args.live and (len(state['players']) != seats
                           or list(state['opponents'].values()) != [args.difficulty] * enemies):
         raise RuntimeError('实机人数或难度不符')
     if tactical:
         import numpy as np
-        # port 为双港地堡战术变体，接口与主线 Squadron 相同。
-        if getattr(args, 'tactics', 'main') == 'port':
-            from tactical_port import Squadron
-        else:
-            from tactical import Squadron
+        options = {}
+        if fronts is not None:
+            options = dict(roster=await load_roster(host), fronts=fronts)
         archive = BytesIO()
         np.save(archive, policy, allow_pickle=False)
-        commanders = {p['team']: Squadron(policy) for p in state['players']}
+        commanders = {p['team']: model.Squadron(policy, **options) for p in state['players']}
     else:
         commanders = {p['team']: Commander() for p in state['players']}
     issued = Counter()
@@ -102,6 +123,8 @@ async def play(host, mode, name, args, policy):
                   mean_us=round(elapsed*1e6/max(1,sum(choices.values())),2))
     if tactical:
         report.pop('mean_us')
+        if fronts is not None:
+            report.update(front_orders=fronts.issued, catalog_size=len(options['roster']))
         report.update(parameters=policy.size, sha256=sha256(archive.getvalue()).hexdigest(),
                       confirmed={seat: c.confirmed for seat, c in commanders.items()},
                       front={seat: c.front for seat, c in commanders.items()},
@@ -148,10 +171,12 @@ if __name__ == '__main__':
     parser.add_argument('--map')
     parser.add_argument('--ticks', type=int, default=90000)
     parser.add_argument('--verbose', action='store_true')
-    parser.add_argument('--tactics', choices=('main', 'port'), default='main')
+    parser.add_argument('--tactics', choices=('main', 'port', 'flex'), default='main')
     args = parser.parse_args()
     if args.ticks <= 0 or args.map and len(args.modes) != 1:
         parser.error('tick 上限必须为正，指定地图时请选择单一赛制')
     if args.collect and args.collect.suffix != '.jsonl':
         parser.error('采集使用 .jsonl 文件，避免把样本追加到权重或压缩包')
+    if args.tactics != 'main' and (args.collect or args.weights.suffix != '.npy'):
+        parser.error('port 和 flex 需要对应的 .npy 战术权重')
     asyncio.run(main(args))

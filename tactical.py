@@ -29,12 +29,16 @@ def expand(weights):
 
 
 def decode(weights):
-    weights = expand(weights)
-    if weights.shape != (SIZE,) or weights.dtype.kind != 'f' or not np.isfinite(weights).all():
+    return unpack(expand(weights), SHAPES)
+
+
+def unpack(weights, shapes):
+    size = sum(int(np.prod(shape)) for shape in shapes)
+    if weights.shape != (size,) or weights.dtype.kind != 'f' or not np.isfinite(weights).all():
         raise ValueError('战术网络参数无效')
     params = []
     offset = 0
-    for shape in SHAPES:
+    for shape in shapes:
         end = offset + int(np.prod(shape))
         params.append(weights[offset:end].reshape(shape))
         offset = end
@@ -87,8 +91,10 @@ class Terrain:
 
 
 class Squadron:
+    decode_weights = staticmethod(decode)
+
     def __init__(self, weights):
-        self.params = decode(weights)
+        self.params = self.decode_weights(weights)
         self.home = None
         self.terrain = None
         self.confirmed = Counter()

@@ -1,13 +1,47 @@
 """在专用单机宿主上用交叉熵法训练战术网络。"""
 import argparse
 import asyncio
+from hashlib import sha256
 import json
 from pathlib import Path
 
 import numpy as np
 
 from battle import GameConnection, play, SCENARIOS
-from tactical import SIZE, decode, expand
+from network import DEFAULT_SEED
+import tactical
+import tactical_flex
+
+KNOBS = tuple(tactical_flex.KNOBS)
+
+
+def initial_weights(seed, shapes):
+    rng = np.random.default_rng(seed)
+    # 用扇入缩放保持各隐藏层处在 tanh 的响应区间；最后一层也必须有随机投影。
+    layers = [rng.normal(0, .55 / np.sqrt(shape[0]) if len(shape) == 2 else .05, shape).ravel()
+              for shape in shapes]
+    if shapes == tactical_flex.SHAPES:
+        # 小波次主动推进，优先经济和防御；其余倍率从接近 1 起步。
+        layers[-1] += [-1.1, -.8, -1.1, -.2, .45, -.65, -1.05, -.5, -.55, -.4, -.4, -.5, -.25, -.4]
+    else:
+        layers[-1] += [0, -.6, -.4, -.45, .1, 0, -1.4]
+    return np.concatenate(layers)
+
+
+def perturb(center, shapes, rng, generation, tune):
+    candidate = center.copy()
+    scale = max(.07, .20 * .94**generation)
+    if tune:
+        for name in tune:
+            candidate[KNOBS.index(name) - len(KNOBS)] += rng.normal(0, 2 * scale)
+        return candidate
+    offset = 0
+    for shape in shapes:
+        size = int(np.prod(shape))
+        sigma = scale / np.sqrt(shape[0]) if len(shape) == 2 else scale
+        candidate[offset:offset + size] += rng.normal(0, sigma, size)
+        offset += size
+    return candidate
 
 
 def score(report):
@@ -18,13 +52,20 @@ def score(report):
 
 
 async def train(args):
-    rng = np.random.default_rng(args.seed)
-    center = rng.normal(0, .28, SIZE)
-    center[-7:] = [0, -.6, -.4, -.45, .1, 0, -1.4]
+    model = tactical_flex if args.tactics == 'flex' else tactical
+    rng = np.random.default_rng(np.random.SeedSequence(args.seed).spawn(1)[0])
     if args.resume:
-        center = expand(np.load(args.resume, allow_pickle=False))
-    decode(center)
+        center = np.load(args.resume, allow_pickle=False)
+        if model is tactical:
+            center = tactical.expand(center)
+    else:
+        center = initial_weights(args.seed, model.SHAPES)
+    model.decode(center)
     args.output.mkdir(parents=True, exist_ok=False)
+    metadata = dict(seed=args.seed, tactics=args.tactics, tune=args.tune, modes=args.modes,
+                    maps=args.map, ticks=args.ticks, generations=args.generations,
+                    resume_sha256=sha256(args.resume.read_bytes()).hexdigest() if args.resume else None)
+    (args.output / 'run.json').write_text(json.dumps(metadata, indent=2), encoding='utf8')
     host = GameConnection()
     args.live = args.collect = args.verbose = False
     args.difficulty = 3
@@ -32,18 +73,19 @@ async def train(args):
         for generation in range(args.generations):
             population = []
             mode = args.modes[generation % len(args.modes)]
+            arena = args.map[generation % len(args.map)] if args.map else SCENARIOS[mode]
             for index in range(6):
-                # 每代保留原中心，扰动时略微收缩权重，避免长期接力使 tanh 饱和。
-                noise = rng.normal(0, max(.07, .20 * .94**generation), SIZE)
-                candidate = .97 * center + noise if index else center
+                # 全代同一地图、赛制和难度，首局保留原中心作对照。
+                candidate = perturb(center, model.SHAPES, rng, generation, args.tune) if index else center
                 args.weights = args.output / f'{generation}-{index}.npy'
                 np.save(args.weights, candidate)
-                result = await play(host, mode, args.map or SCENARIOS[mode], args, candidate)
+                result = await play(host, mode, arena, args, candidate)
+                if result['sha256'] != sha256(args.weights.read_bytes()).hexdigest():
+                    raise RuntimeError('实战权重与保存的候选权重不一致')
+                result.update(generation=generation, score=score(result))
                 with (args.output / 'games.jsonl').open('a', encoding='utf8') as stream:
                     print(json.dumps(result), file=stream)
-                population.append((score(result), candidate))
-                if result['result'] == 'victory':
-                    return
+                population.append((result['score'], candidate))
             elite = sorted(population, key=lambda pair: -pair[0])[:2]
             center = np.mean([params for _, params in elite], axis=0)
             np.save(args.output / f'elite-{generation}.npy', center)
@@ -54,13 +96,17 @@ async def train(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('output', type=Path)
-    parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--seed', type=int, default=DEFAULT_SEED)
+    parser.add_argument('--tactics', choices=('main', 'port', 'flex'), default='main')
+    parser.add_argument('--tune', nargs='+', choices=KNOBS)
     parser.add_argument('--generations', type=int, default=20)
     parser.add_argument('--ticks', type=int, default=180000)
     parser.add_argument('--resume', type=Path)
-    parser.add_argument('--map')
+    parser.add_argument('--map', action='append')
     parser.add_argument('--modes', nargs='+', choices=SCENARIOS, default=['1v1'])
     args = parser.parse_args()
+    if args.tune and args.tactics != 'flex':
+        parser.error('--tune 只用于 flex 网络')
     if min(args.ticks, args.generations) <= 0 or args.map and len(args.modes) != 1:
         parser.error('代数和 tick 必须为正，指定地图时请选择单一赛制')
     asyncio.run(train(args))
