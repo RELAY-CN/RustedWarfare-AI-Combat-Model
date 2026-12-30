@@ -1,4 +1,5 @@
 """并行规划正面推进与小队袭击，输出 map-model-act 命令。"""
+from collections import Counter
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from math import hypot
@@ -17,6 +18,7 @@ KITE_EDGE = 0.5
 KITE_BACK = 0.85
 RETRY_TICKS = 20
 MAX_RETRIES = 3
+REFRESH_TICKS = 1800
 ECONOMY_TOKENS = ("extractor", "resource", "mine", "oil", "economy")
 
 
@@ -163,17 +165,13 @@ def _split(army, enemy):
     """队伍达到 6 个单位才拆出至少 2 名高速单位组成袭击小队。"""
     if len(army) < RAID_MIN_ARMY:
         return list(army), []
-    ranked = sorted(
-        army,
-        key=lambda unit: (
-            _raid_score(unit, enemy),
-            _number(unit.get("speed")),
-            _number(unit.get("hp")),
-        ),
-        reverse=True,
-    )
+    targets = [v for v in enemy if _is_economy(v)] or enemy
+    ranked = sorted(((score, unit) for unit in army if (score := _raid_score(unit, targets)) > 0),
+                    key=lambda pair: pair[0], reverse=True)
+    if len(ranked) < RAID_MIN_UNITS:
+        return list(army), []
     count = min(len(army) - 1, max(RAID_MIN_UNITS, len(army) // RAID_SHARE))
-    squad = ranked[:count]
+    squad = [unit for _, unit in ranked[:count]]
     ids = {unit.get("id") for unit in squad}
     return [unit for unit in army if unit.get("id") not in ids], squad
 
@@ -256,7 +254,7 @@ def _engage(unit, target, width, height):
         own_range > 0
         and enemy_range > 0
         and own_range > enemy_range
-        and _can_retaliate(target)
+        and can_target(target, unit)
         and 1e-9 < distance < own_range * KITE_EDGE
     ):
         scale = own_range * KITE_BACK / distance
@@ -340,6 +338,7 @@ class Fronts:
         self._closed = False
         # 按 (team, id) 保存撤退状态与上次指令，用于护盾恢复和去重。
         self._state = {}
+        self.issued = Counter()
 
     def close(self):
         if not self._closed:
@@ -352,7 +351,7 @@ class Fronts:
     def __exit__(self, *exc):
         self.close()
 
-    def orders(self, team, army, enemy, home, aim, tick, width, height, *, raid_aim=None):
+    def orders(self, team, army, enemy, home, aim, tick, width, height, *, raid_aim=None, attack=True):
         """规划一轮指令；raid_aim 为已侦察到的敌后坐标，可为空。"""
         if self._closed:
             raise RuntimeError("Fronts 已关闭")
@@ -368,7 +367,8 @@ class Fronts:
         aim = _point(aim)
         if raid_aim is not None:
             raid_aim = _point(raid_aim)
-        front, squad = _split(army, enemy)
+        front, squad = _split(army, enemy) if attack else (army, [])
+        raiders = {unit['id'] for unit in squad}
         retreating = {}
         for unit in army:
             uid = unit["id"]
@@ -403,11 +403,9 @@ class Fronts:
             entry["retreating"] = retreating[uid]
             signature = (order["kind"], order["x"], order["y"])
             if entry["last"] == signature:
-                # 相同指令仅在间隔达到 RETRY_TICKS 后有限重发，避免受阻后永久沉默。
-                if (
-                    entry["retries"] >= MAX_RETRIES
-                    or tick - entry["last_tick"] < RETRY_TICKS
-                ):
+                # 短时间内限次，长期受阻或丢单的单位仍有机会恢复行动。
+                interval = REFRESH_TICKS if entry['retries'] >= MAX_RETRIES else RETRY_TICKS
+                if tick - entry['last_tick'] < interval:
                     continue
                 entry["retries"] += 1
                 entry["last_tick"] = tick
@@ -415,5 +413,11 @@ class Fronts:
                 entry["last"] = signature
                 entry["last_tick"] = tick
                 entry["retries"] = 0
+            if retreating[uid]:
+                self.issued['recover'] += 1
+            elif order['kind'] == 'move':
+                self.issued['kite'] += 1
+            else:
+                self.issued['raid' if uid in raiders else 'main'] += 1
             orders.append(order)
         return orders

@@ -173,6 +173,7 @@ def test_same_order_retries_with_bound():
             assert [] == fronts.orders(*args[:5], tick, 1000, 1000)
         tick += RETRY_TICKS
         assert [] == fronts.orders(*args[:5], tick, 1000, 1000)
+        assert 1 == len(fronts.orders(*args[:5], tick + 1800, 1000, 1000))
 
 
 def test_raid_skips_targets_unit_cannot_attack():
@@ -197,3 +198,11 @@ def test_no_kite_when_outranged_enemy_cannot_retaliate():
         orders = fronts.orders(0, [unit(1, range=300)], enemy, (100, 100), (500, 500), 0, 1000, 1000)
     assert "attack" == orders[0]["kind"]
     assert (150.0, 100.0) == (orders[0]["x"], orders[0]["y"])
+
+
+def test_aircraft_does_not_kite_ground_only_guns_or_send_immobile_raiders():
+    enemy = [unit(90, x=150, range=50), unit(91, type='extractorT1', x=800)]
+    army = [unit(i, airborne=True, range=300, speed=0) for i in range(6)]
+    with Fronts() as fronts:
+        orders = fronts.orders(0, army, enemy, (100, 100), (500, 500), 0, 1000, 1000)
+    assert [('attack', 150)] * 6 == [(o['kind'], o['x']) for o in orders]
