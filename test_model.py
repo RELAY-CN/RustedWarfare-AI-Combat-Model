@@ -465,6 +465,34 @@ def test_nearby_launcher_is_remembered_and_silos_save_independently():
     assert ('nukeLauncherC', 32400) == squad.targets[(510, 100)]
 
 
+def test_land_factory_replaces_lost_builders_when_headquarters_falls():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=90000, resources=[])
+    factory = dict(id=1, type='landFactory', x=200, y=200, side='own', building=True,
+                   options={'builder': 500, 'heavyTank': 800})
+    player = dict(team=0, credits=5000, units=[factory, dict(factory, id=2), dict(factory, id=3)])
+    orders = squad.orders(state, player, None)
+    assert ['builder', 'builder', 'heavyTank'] == [o['type'] for o in orders]
+    player['units'].append(dict(factory, id=4, type='commandCenter', options={}))
+    assert ['heavyTank'] * 3 == [o['type'] for o in squad.orders(state, player, None)]
+
+
+def test_ready_silo_launch_takes_precedence_over_restocking():
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=90000, resources=[],
+                 terrain=dict(cols=100, rows=100, cells='b'*10000))
+    silo = dict(id=1, type='nukeLauncherC', side='own', x=100, y=100, building=True,
+                ammo=1, canLaunch=True, options={'upgrade:_0': 11000})
+    target = dict(id=2, type='commandCenter', side='enemy', x=1800, y=1800, building=True, hp=4000)
+    player = dict(team=0, credits=11000, units=[silo, target])
+    assert [dict(team=0, unit=1, kind='launch', x=1800, y=1800)] == squad.orders(state, player, None)
+    state['tick'] += 360
+    target['type'] = 'antiNukeLauncherC'
+    assert [dict(team=0, unit=1, kind='produce', type='upgrade:_0')] == squad.orders(state, player, None)
+
+
 def test_land_route_to_side_mines_overrides_water_fraction():
     from tactical import SIZE, Squadron
     squad = Squadron(np.zeros(SIZE))

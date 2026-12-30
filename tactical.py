@@ -293,6 +293,14 @@ class Squadron:
         air_ready = advanced >= 3 if self.rich else tick >= (6300 if self.island else 12000)
         orders = []
         special = self.terrain is not None
+        dispatch = tick - self.last >= 360
+        if dispatch:
+            self.last = tick
+            if special:
+                others = [u for u in player['units'] if u['side'] == 'other']
+                orders.extend(self.special_orders(player['team'], own, enemy, others))
+        # 宿主每轮只接受同一单位的首条命令，已发射的核井留到下一轮补弹。
+        launching = {o['unit'] for o in orders if o['kind'] == 'launch'}
         threatened = any(role == 'nukeLauncherC' for role, _ in self.targets.values())
         drop = special and self.terrain.fields and advanced >= tech / 2 and counts['landFactory']
         # 只跟踪接单机场，队列清空或机场被摧毁后允许其他机场补产。
@@ -327,9 +335,10 @@ class Squadron:
         # 先给经济升级留款，再按同一席位的剩余预算下单。
         for u in sorted(own, key=lambda v: (v['type'] not in SILO_COST, not v['type'].startswith('extractor'),
                                            v['type'] != 'builder')):
-            if u.get('busy') or u.get('queued') or not u.get('options'):
+            if u.get('busy') or u.get('queued') or not u.get('options') or u['id'] in launching:
                 continue
             role = u['type']
+            replace_hq = role == 'landFactory' and not counts['commandCenter'] and 'builder' in u['options']
             aa = sum(counts[k] for k in ('c_antiAirTurret', 'c_antiAirTurretT2', 'c_antiAirTurretT3', 'antiAirTurretFlak'))
             guns = sum(n for k, n in counts.items() if k.startswith('c_turret'))
             if role == 'builder':
@@ -369,7 +378,8 @@ class Squadron:
                     continue
             elif role in SILO_COST and u.get('ammo', 0) < 2:
                 action = 'upgrade:_0'
-            elif role == 'commandCenter' and (not counts['builder'] or counts['builder'] < self.workers and (tick < 9000 or cash > 3500)):
+            elif (role == 'commandCenter' or replace_hq) and (
+                    not counts['builder'] or counts['builder'] < self.workers and (tick < 9000 or cash > 3500)):
                 action = 'builder'
             elif role == 'extractorT1' and cash > (1300 if tick < 14000 else 2400) and (mines >= threshold or not free or tick > 11000):
                 action = 'extractorT2'
@@ -472,11 +482,7 @@ class Squadron:
             orders.append(order)
             counts[action] += 1
             cash -= cost
-        if tick - self.last >= 360:
-            self.last = tick
-            if special:
-                others = [u for u in player['units'] if u['side'] == 'other']
-                orders.extend(self.special_orders(player['team'], own, enemy, others))
+        if dispatch:
             troops = [u for u in own if u['id'] != self.passenger]
             orders.extend(self.maneuver(player['team'], troops, enemy, 4 * group if rush else wave, tick))
         return orders
