@@ -9,7 +9,7 @@ import numpy as np
 from commander import ACTIONS, ROLES
 
 SIZES = (len(ROLES) + 19 + len(ACTIONS), 96, 64, len(ACTIONS))
-DEFAULT_SEED = 42
+DEFAULT_SEED = 2637517675
 DEFAULT_SPLIT_SEED = 42
 DEFAULT_VALIDATION_FRACTION = .2
 DEFAULT_TEST_FRACTION = .2
@@ -17,7 +17,8 @@ DEFAULT_PATIENCE = 10
 DEFAULT_GRAD_CLIP = 5.0
 DEFAULT_BATCH_SIZE = 128
 DEFAULT_LEARNING_RATE = .003
-DEFAULT_SEEDS = (0, 1, 2, 3, 4)
+PROTOCOL_RUNS = 5
+DEFAULT_SEEDS = range(DEFAULT_SEED, DEFAULT_SEED + PROTOCOL_RUNS)
 
 
 def forward(x, params):
@@ -232,7 +233,7 @@ def _split_report(split, split_seed, validation_fraction, test_fraction):
         report[name] = {
             'games': len(games),
             'samples': sum(len(game.get('samples', [])) for game in games),
-            'game_ids': [game.get('id', index) for index, game in enumerate(games)],
+            'game_ids': [game['id'] for game in games],
         }
     return report
 
@@ -249,6 +250,9 @@ def _load_games(path):
     reader = gzip.open if path.suffix == '.gz' else open
     with reader(path, 'rt', encoding='utf8') as stream:
         games = [json.loads(line) for line in stream if line.strip()]
+    # 实机采集的记录通常没有 id，必须在切分前按原始局序编号。
+    for index, game in enumerate(games):
+        game.setdefault('id', index)
     x, labels = _xy(games)
     if len(labels) == 0:
         raise ValueError('缺少训练样本')
@@ -456,6 +460,7 @@ def train(path, output, epochs, *, seed=DEFAULT_SEED, grad_clip=DEFAULT_GRAD_CLI
                  if generalization_available else None)
     _save_params(params, output)
     return {
+        'seed': seed,
         'generalization_available': generalization_available,
         'split': split_report,
         'fit': fit,
@@ -537,7 +542,7 @@ def evaluate_protocol(path, epochs, seeds=DEFAULT_SEEDS, *, patience=DEFAULT_PAT
             'test_fraction': test_fraction,
             'patience': patience,
             'grad_clip': grad_clip,
-            'selection_metric': 'validation_ce' if generalization_available else 'none',
+            'selection_metric': 'validation_ce' if len(validation_x) else 'none',
             'test_used_for_selection': False,
         },
         'split': split_report,
@@ -567,7 +572,6 @@ def main(argv=None):
     parser.add_argument('--quiet', action='store_true')
     args = parser.parse_args(argv)
     options = dict(
-        seed=args.seed,
         split_seed=args.split_seed,
         validation_fraction=args.validation_fraction,
         test_fraction=args.test_fraction,
@@ -576,9 +580,10 @@ def main(argv=None):
         verbose=not args.quiet,
     )
     if args.protocol:
-        report = evaluate_protocol(args.samples, args.epochs, **options)
+        seeds = range(args.seed, args.seed + PROTOCOL_RUNS)
+        report = evaluate_protocol(args.samples, args.epochs, seeds=seeds, **options)
     else:
-        report = train(args.samples, args.output, args.epochs, **options)
+        report = train(args.samples, args.output, args.epochs, seed=args.seed, **options)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

@@ -230,7 +230,7 @@ def test_protocol_reports_five_seed_mean_std_on_fixed_split(tmp_path):
     report = evaluate_protocol(data, 2, patience=1, verbose=False)
 
     assert report['generalization_available'] is True
-    assert report['protocol']['seeds'] == [0, 1, 2, 3, 4]
+    assert list(range(2637517675, 2637517680)) == report['protocol']['seeds']
     assert report['protocol']['test_used_for_selection'] is False
     assert len(report['seeds']) == 5
     assert report['summary']['count'] == 5
@@ -243,8 +243,25 @@ def test_protocol_reports_five_seed_mean_std_on_fixed_split(tmp_path):
     assert pytest.approx(float(accuracies.std()), rel=1e-12) == report['summary']['test']['accuracy']['std']
     assert {'uniform_legal', 'frequency_legal'} <= set(report['baselines'])
     # 每个种子的切分摘要必须完全一致，固定留出不能随训练种子变化。
-    assert all(entry['split'] == report['seeds'][0]['split'] for entry in report['seeds']) if 'split' in report['seeds'][0] else True
-    assert len({tuple(report['split']['test']['game_ids']) for _ in report['seeds']}) == 1
+    assert all(entry['split'] == report['split'] for entry in report['seeds'])
+
+
+def test_cli_trains_and_evaluates_recorded_games_with_the_same_initial_seed(tmp_path, capsys):
+    data = tmp_path / 'games.jsonl'
+    output = tmp_path / 'model.npz'
+    write_games(data, [{'samples': make_game(i, 3)['samples']} for i in range(8)])
+    args = [str(data), '--epochs', '2', '--quiet']
+    network.main([*args, '--output', str(output)])
+    trained = json.loads(capsys.readouterr().out)
+    network.main([*args, '--protocol'])
+    report = json.loads(capsys.readouterr().out)
+    assert 2637517675 == trained['seed'] == report['seeds'][0]['seed']
+    assert trained['test'] == report['seeds'][0]['test']
+    assert 5 == len(set(report['protocol']['seeds']))
+    ids = [i for name in ('train', 'validation', 'test') for i in report['split'][name]['game_ids']]
+    assert list(range(8)) == sorted(ids)
+    network.main([*args, '--protocol', '--seed', '17'])
+    assert list(range(17, 22)) == json.loads(capsys.readouterr().out)['protocol']['seeds']
 
 
 def test_old_weights_still_load_with_existing_policy_api():
