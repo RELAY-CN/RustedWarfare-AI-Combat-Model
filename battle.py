@@ -35,7 +35,11 @@ async def play(host, mode, name, args, policy):
         raise RuntimeError('实机人数或难度不符')
     if tactical:
         import numpy as np
-        from tactical import Squadron
+        # port 为双港地堡战术变体，接口与主线 Squadron 相同。
+        if getattr(args, 'tactics', 'main') == 'port':
+            from tactical_port import Squadron
+        else:
+            from tactical import Squadron
         archive = BytesIO()
         np.save(archive, policy, allow_pickle=False)
         commanders = {p['team']: Squadron(policy) for p in state['players']}
@@ -144,6 +148,7 @@ if __name__ == '__main__':
     parser.add_argument('--map')
     parser.add_argument('--ticks', type=int, default=90000)
     parser.add_argument('--verbose', action='store_true')
+    parser.add_argument('--tactics', choices=('main', 'port'), default='main')
     args = parser.parse_args()
     if args.ticks <= 0 or args.map and len(args.modes) != 1:
         parser.error('tick 上限必须为正，指定地图时请选择单一赛制')
