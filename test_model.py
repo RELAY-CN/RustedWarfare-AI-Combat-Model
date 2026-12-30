@@ -192,6 +192,10 @@ def test_terrain_building_and_network():
     squad = Squadron(np.zeros(SIZE))
     squad.deploy(state, [dict(type='commandCenter', x=130, y=130)])
     assert {(100, 100)} == squad.terrain.mines
+    factory = dict(id=1, type='landFactory', x=130, y=130, side='own', building=True,
+                   options={'c_tank': 350, 'hoverTank': 450})
+    orders = squad.orders(dict(state, tick=7200), dict(team=0, credits=450, units=[factory]), None)
+    assert ['hoverTank'] == [o['type'] for o in orders]
     assert 400 < squad.site(state, {}, 'seaFactory')[0] < 800
     assert squad.site(state, {}, 'airFactory')[0] < 400
     assert all(x > 800 for x, y in squad.terrain.fields)
@@ -469,6 +473,19 @@ def test_land_route_to_side_mines_overrides_water_fraction():
     builder = dict(id=1, type='builder', x=300, y=100, side='own', building=False, options={'extractorT1': 700})
     orders = squad.orders(state, dict(team=0, credits=4000, units=[builder]), None)
     assert [(300, 900)] == [(o['x'], o['y']) for o in orders]
+
+
+@pytest.mark.parametrize('tick,tanks,expected', [(1980, 0, 'c_tank'), (6300, 2, 'c_artillery'), (10800, 1, 'c_tank')])
+def test_connected_factory_keeps_producing_across_opening(tick, tanks, expected):
+    from tactical import SIZE, Squadron
+    squad = Squadron(np.zeros(SIZE))
+    state = dict(width=2000, height=2000, tick=tick, resources=[],
+                 terrain=dict(cols=100, rows=100, cells=('c'*25 + 'b'*50 + 'c'*25)*100))
+    factory = dict(id=1, type='landFactory', x=990, y=1700, side='own', building=True,
+                   options={'c_tank': 350, 'hoverTank': 450, 'c_artillery': 900})
+    units = [factory] + [dict(factory, id=i+2, type='c_tank', building=False, options={}) for i in range(tanks)]
+    orders = squad.orders(state, dict(team=0, credits=1200, units=units), None)
+    assert [expected] == [o['type'] for o in orders if 'type' in o]
 
 
 @pytest.mark.parametrize('home', [(170, 350), (1830, 1650)])

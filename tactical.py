@@ -397,13 +397,17 @@ class Squadron:
                     action = 'attackSubmarine'
                 else:
                     action = 'battleShip'
-            elif role == 'landFactory' and rush:
-                action = 'hoverTank' if self.terrain and self.terrain.water > .1 else 'c_tank'
+            elif role == 'landFactory' and not self.rich and tick < 13500:
+                # 陆路连通时持续补轻坦，攒够前排再出远程炮兵。
+                if self.terrain and not self.terrain.reachable(self.route[0]):
+                    action = 'hoverTank'
+                elif counts['c_tank'] >= 2*(1 + counts['c_artillery']) and 'c_artillery' in u['options']:
+                    action = 'c_artillery'
+                else:
+                    action = 'c_tank'
             elif role == 'landFactory' and (mines > 7 or tick > 11000):
                 if drop and counts['dropship'] and not counts['c_tank'] and not self.loaded:
                     action = 'c_tank'
-                elif not self.rich and tick < 13500 and 'hoverTank' in u['options']:
-                    action = 'hoverTank'
                 elif 'upgrade:110' in u['options']:
                     action = 'upgrade:110'
                 elif counts['seaFactory'] and (not self.rich or counts['heavyTank'] >= 4):
