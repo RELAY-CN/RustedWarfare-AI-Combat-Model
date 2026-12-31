@@ -1,8 +1,6 @@
 """图鉴分页、目标兼容性与选兵规则的单元测试。"""
 import asyncio
 
-import pytest
-
 from roster import can_target, load_roster, recruit
 
 

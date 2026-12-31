@@ -109,6 +109,27 @@ def test_range_kites_close_outranged_enemy_and_attacks_at_distance():
     assert (500.0, 100.0) == (orders[0]["x"], orders[0]["y"])
 
 
+def test_interceptor_covers_strike_wing_until_air_contact():
+    escort = unit(232, airborne=True, speed=2.4, targets={'air': True}, range=170)
+    wing = [unit(i, airborne=True, speed=1.1, x=100 if i < 2 else 10) for i in range(5)]
+    with Fronts() as fronts:
+        def order(enemy):
+            orders = fronts.orders(0, [escort, *wing], enemy, (0, 0), (900, 100), 0, 1000, 1000,
+                                   raid_aim=(800, 400))
+            return next(o for o in orders if o['unit'] == 232)
+        first = order([])
+        assert (270, 100) == (first['x'], first['y'])
+        assert 550 == order([unit(90, airborne=True, x=550)])['x']
+
+
+def test_small_range_advantage_moves_beyond_enemy_reach():
+    with Fronts() as fronts:
+        order, = fronts.orders(0, [unit(1, x=350, range=170)], [unit(2, x=500, range=165)],
+                               (0, 0), (900, 100), 0, 1000, 1000)
+    assert 'move' == order['kind']
+    assert 165 < 500 - order['x'] < 170
+
+
 def test_low_shield_retreats_recovers_and_dead_state_is_removed():
     enemy = [{"id": 90, "type": "tank", "x": 800, "y": 100, "hp": 200, "can_attack": True}]
     with Fronts(workers=2) as fronts:

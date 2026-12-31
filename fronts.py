@@ -14,7 +14,6 @@ RECOVER_SHIELD = 0.6
 RAID_MIN_ARMY = 6
 RAID_MIN_UNITS = 2
 RAID_SHARE = 4
-KITE_EDGE = 0.5
 KITE_BACK = 0.85
 RETRY_TICKS = 20
 MAX_RETRIES = 3
@@ -165,7 +164,8 @@ def _split(army, enemy):
     """队伍达到 6 个单位才拆出至少 2 名高速单位组成袭击小队。"""
     if len(army) < RAID_MIN_ARMY:
         return list(army), []
-    targets = [v for v in enemy if _is_economy(v)] or enemy
+    # 没有接敌时袭击的是地面矿点，纯对空单位留在正面护航。
+    targets = [v for v in enemy if _is_economy(v)] or enemy or ({'building': True},)
     ranked = sorted(((score, unit) for unit in army if (score := _raid_score(unit, targets)) > 0),
                     key=lambda pair: pair[0], reverse=True)
     if len(ranked) < RAID_MIN_UNITS:
@@ -255,9 +255,9 @@ def _engage(unit, target, width, height):
         and enemy_range > 0
         and own_range > enemy_range
         and can_target(target, unit)
-        and 1e-9 < distance < own_range * KITE_EDGE
+        and 1e-9 < distance <= enemy_range
     ):
-        scale = own_range * KITE_BACK / distance
+        scale = max(own_range * KITE_BACK, (own_range + enemy_range) / 2) / distance
         away = (
             there[0] + (here[0] - there[0]) * scale,
             there[1] + (here[1] - there[1]) * scale,
@@ -288,6 +288,7 @@ def _plan_front(units, snapshot, raid_aim):
     height = snapshot["height"]
     retreating = snapshot["retreating"]
     focus = _focus_target(units, enemy)
+    wing = snapshot['wing']
     orders = []
     for unit in units:
         uid = unit.get("id")
@@ -298,7 +299,13 @@ def _plan_front(units, snapshot, raid_aim):
             continue
         target = focus if focus is not None and can_target(unit, focus) else _nearest_target(unit, enemy)
         if target is None:
-            orders.append(_order(team, uid, "attack", aim, width, height))
+            point = aim
+            if wing and unit.get('airborne') and not can_target(unit, {}) and can_target(unit, {'airborne': True}):
+                # 截击机只领先最近的对地机一个射程，避免先飞到敌方防空区。
+                anchor = min(wing, key=lambda p: _distance(_point(unit), p))
+                fraction = min(1, _unit_range(unit) / max(1, _distance(anchor, aim)))
+                point = tuple(a + (b - a) * fraction for a, b in zip(anchor, aim))
+            orders.append(_order(team, uid, "attack", point, width, height))
             continue
         kind, point = _engage(unit, target, width, height)
         orders.append(_order(team, uid, kind, point, width, height))
@@ -378,6 +385,9 @@ class Fronts:
             )
             retreating[uid] = _next_retreat(unit, entry)
         snapshot = {
+            # 领机被选为袭击队员后，正面护航仍须看到它，不能掉头追后排。
+            'wing': tuple(_point(u) for u in army if u.get('airborne') and not retreating[u['id']]
+                          and can_target(u, {})),
             "team": team,
             "enemy": enemy,
             "home": home,
