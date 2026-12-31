@@ -68,6 +68,43 @@ def test_sparse_opening_rallies_and_regroups_instead_of_feeding_single_units():
             assert attacking is squad.attack
 
 
+def test_newly_built_aircraft_must_reach_forward_mine_before_first_push():
+    hq = unit(1, 'commandCenter', x=550, y=2110, building=True, combat=False)
+    wing = [unit(i, 'lightGunship', x=x, y=y, airborne=True) for i, (x, y) in
+            enumerate([(1216, 1349), (1084, 1562), (649, 2197)], 2)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(dict(width=2400, height=2400, resources=[]), [hq])
+        squad.rally = (1270, 1290)
+        squad.aggression, squad.recall, squad.nearby_now = .82, 0, []
+        orders = list(squad.maneuver(0, wing, [], 8, 4320))
+        assert {squad.rally} == {(o['x'], o['y']) for o in orders}
+        assert squad.first_push is None
+        wing[-1].update(x=1200, y=1350)
+        list(squad.maneuver(0, wing, [], 8, 5400))
+        assert 5400 == squad.first_push
+
+
+def test_rush_adds_air_cover_from_available_catalog_options():
+    units = [unit(1, 'commandCenter', building=True, combat=False),
+             unit(2, 'airFactory', building=True, combat=False, options={'lightGunship': 250, 'modEscort': 600}),
+             unit(3, 'lightGunship', airborne=True)]
+    roster = {'airFactory': dict(factory=True), 'lightGunship': dict(movement='AIR', speed=1, max_hp=50,
+              targets={'ground': True}, weapons=[dict(can_attack=True, damage=10, delay_ticks=40)]),
+              'modEscort': dict(movement='AIR', speed=2, max_hp=250,
+              targets={'air': True}, weapons=[dict(can_attack=True, damage=25, delay_ticks=40)])}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        orders = squad.orders(dict(width=2400, height=2400, resources=[], tick=3060),
+                              dict(team=0, credits=1219, units=units), None)
+        assert ['modEscort'] == [o['type'] for o in orders if o['kind'] == 'produce']
+        units.append(unit(4, 'builder', combat=False, busy=True))
+        squad.pending[4] = 'extractorT1', (1200, 1200), 700
+        orders = squad.orders(dict(width=2400, height=2400, resources=[], tick=3240),
+                              dict(team=0, credits=1219, units=units), None)
+        assert not any(o['kind'] == 'produce' for o in orders)
+
+
 def test_builders_share_outpost_reservations_but_not_enemy_cover():
     state = dict(width=2400, height=2400, tick=3960, resources=[[1110, 1110]],
                  terrain=dict(rows=120, cols=120, cells='3' * 14400))

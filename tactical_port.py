@@ -469,7 +469,15 @@ class Squadron(BaseSquadron):
                 else:
                     action = 'heavyTank'
             elif role == 'airFactory' and rush:
-                action = 'lightGunship' if 'lightGunship' in u['options'] else 'c_helicopter'
+                # 先保证首队能反击空军，模组护航机也按实际可买集合挑选。
+                aircraft = {'airborne': True}
+                cover = sum(can_target(v, aircraft) for v in wing)
+                action = None
+                if len(wing) > cover * escort:
+                    # 报价按账面余额提供；在途工程预扣后不足时留到下一轮，不再消耗护航款。
+                    action = recruit(u['options'], self.roster, [aircraft], player['credits'])
+                if not action:
+                    action = 'lightGunship' if 'lightGunship' in u['options'] else 'c_helicopter'
             elif role == 'airFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
                 if 'upgrade:110' in u['options']:
                     action = 'upgrade:110'
@@ -693,6 +701,9 @@ class Squadron(BaseSquadron):
         else:
             minimum = 3
             threshold_wave = max(3, min(6, round(threshold_wave * .75)))
+            # 新兵出厂不算到位；逾期按可用兵力出击，避免狭窄海岸阻断集结。
+            if not self.attack and tick < self.push_deadline:
+                mobile = sum(u['id'] not in garrison and distance(point(u), self.rally) <= 360 for u in army)
         if mobile >= threshold_wave or tick >= self.push_deadline and mobile >= minimum:
             self.attack = True
         if self.end>tick-1000 and self.salvo:self.attack=False

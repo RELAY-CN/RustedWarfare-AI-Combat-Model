@@ -291,6 +291,9 @@ def _resolve_enemy(enemy, roster):
 
 def _score_against(row, enemy):
     hull_dps, shield_dps, attack_range = _attack(row, enemy)
+    # 只有目标类别而没有血量时，无法攻击也不能被算成瞬间击杀。
+    if not hull_dps and not shield_dps:
+        return 0.0
     own_kill_time = _time_to_kill(hull_dps, shield_dps, enemy)
     if own_kill_time == inf:
         return 0.0
