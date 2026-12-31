@@ -10,6 +10,7 @@ from tactical import (AA, AIR, DEFENSES, SILO_COST, Terrain, Squadron as BaseSqu
                       decode, expand, SHAPES, SIZE)
 
 __all__ = ['Squadron', 'Terrain', 'decode', 'expand', 'SHAPES', 'SIZE']
+FACTORIES = ('landFactory', 'airFactory', 'seaFactory')
 
 
 class Squadron(BaseSquadron):
@@ -197,7 +198,10 @@ class Squadron(BaseSquadron):
             if u['building']:
                 self.building_damage += lost
         self.seen_hp = {u['id']: u['hp'] for u in enemy}
-        nearby = [u for u in enemy if distance(self.home, point(u)) < 800]
+        outlying = [point(u) for u in own if not self.rich and self.terrain and u['type'].startswith('extractor')
+                    and u['progress'] >= 1 and distance(point(u), self.home) > 650]
+        nearby = [u for u in enemy if distance(self.home, point(u)) < 800
+                  or any(distance(q, point(u)) < 360 for q in outlying)]
         wing = [u for u in own if u['combat'] and u.get('airborne')]
         counts = Counter(u['type'] for u in own)
         cash = player['credits']
@@ -262,14 +266,12 @@ class Squadron(BaseSquadron):
         save_mine = False
         if not self.rich and not advanced and not emergency and tick >= 7200:
             ready = [u for u in own if u['type'] == 'extractorT2' and not u.get('busy') and u['progress'] >= 1]
-            if ready and not any(u.get('queued') for u in ready):
+            if ready and not any(u['type'] == 'extractorT2' and u.get('queued') for u in own):
                 upgrade = min((u for u in ready if 'extractorT3' in (u.get('options') or {})),
                               key=lambda u: distance(point(u), self.home), default=None)
-                # 只剩一矿时先留出一轮补兵的余量，双矿起可更早进入储备。
-                start = 1000 if mines >= 2 else 1800
-                save_mine = upgrade is None and start * economy <= cash < 4000
-        outlying = [point(u) for u in own if not self.rich and special and u['type'].startswith('extractor')
-                    and u['progress'] >= 1 and distance(point(u), self.home) > 650]
+                # 双矿首轮救援后主动攒钱，避免每次刚够买轻型机就把储备花掉。
+                start = (1000 if mines >= 2 else 1800) * economy
+                save_mine = upgrade is None and cash < 4000 and (cash >= start or mines >= 2 and tick >= 9000)
         self.rally = min(outlying, key=lambda q: distance(q, self.home), default=self.stage)
         free = [tuple(q) for q in state['resources'] if distance(self.home, q) < (550 if self.island and not self.terrain else 1150)
                 and (not self.terrain or tuple(q) in self.terrain.mines)
@@ -279,10 +281,13 @@ class Squadron(BaseSquadron):
             if any(distance(q, point(v)) < 360 for v in enemy):
                 self.tried[q] = tick + 3600
         free = [q for q in free if tick >= self.tried.get(q, 0)]
-        # 先给经济升级留款，再按同一席位的剩余预算下单。
+        # 矿区受袭且兵力不足一队时，先补能反击的单位，避免静态升级花光增援款。
+        reinforce = not self.rich and bool(nearby) and sum(u['combat'] for u in own) < max(3, round(guard))
+        relief = {role for role in FACTORIES if reinforce and self.roster.get(role, {}).get('factory')}
+
         def priority(u):
             role = u['type']
-            return (role not in SILO_COST, u is not upgrade, role != 'combatEngineer',
+            return (role not in SILO_COST, u is not upgrade, role not in relief, role != 'combatEngineer',
                     role != 'landFactory' or len(engineers) >= len(self.ports),
                     role != 'builder' or tick >= 17000, not role.startswith('extractor'), role != 'builder')
 
@@ -334,7 +339,7 @@ class Squadron(BaseSquadron):
                 # 第二矿已派工后，留一辆近基地工程车开厂，避免双车出远门错过首轮出兵。
                 start_now = opening_mines and distance(point(u), self.home) < 500
                 opening = (not self.rich and (tick >= build_tick or start_now)
-                           and not any(counts[k] for k in ('landFactory', 'airFactory', 'seaFactory'))
+                           and not any(counts[k] for k in FACTORIES)
                            and factory in u['options']
                            and (factory != 'seaFactory' or tick >= self.next_dock and self.dock_attempt < 30))
                 cover = cover_site = None
@@ -413,6 +418,10 @@ class Squadron(BaseSquadron):
                 action = 'fabricatorT2'
             elif role == 'fabricatorT2' and cash > 8500:
                 action = 'fabricatorT3'
+            elif role == 'landFactory' and not counts['commandCenter'] and counts['builder'] < 4:
+                action = 'builder'
+            elif role in relief:
+                action = None
             elif role == 'seaFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
                 # 小岛只有少量矿，先留出机场与首架飞机的预算。
                 if self.island and tick >= 5400 and not wing and cash < 2200 and counts['missileShip']:
@@ -434,8 +443,6 @@ class Squadron(BaseSquadron):
             elif role=='experimentalLandFactory':
                 if cash<48000 and counts['nukeLauncherC']<silo_limit:continue
                 action='fireBee' if counts['fireBee'] < max(1,bomb*2)*(1+counts['experimentalHoverTank']) else 'experimentalHoverTank'
-            elif role=='landFactory' and not counts['commandCenter'] and counts['builder']<4:
-                action='builder'
             elif role == 'landFactory' and not self.rich and tick < 13500:
                 # 陆路连通时持续补轻坦，攒够前排再出远程炮兵。
                 if self.terrain and not self.terrain.reachable(self.route[0]):
@@ -493,7 +500,8 @@ class Squadron(BaseSquadron):
             if (u['building'] and self.roster.get(role, {}).get('factory') and
                     action not in ('builder', 'combatEngineer', 'spyDrone', 'dropship', 'upgrade:110') and
                     not (drop and counts['dropship'] and action == 'c_tank') and
-                    (action is None or emergency or self.rich and action not in u['options']
+                    (action is None or emergency or self.roster.get(action, {}).get('replaced_by')
+                     or self.rich and action not in u['options']
                      or not self.rich and nearby and action in u['options'])):
                 counter = recruit(u['options'], self.roster, nearby or enemy or ['commandCenter'], cash,
                                   crossing=crossing and not nearby)

@@ -174,6 +174,55 @@ def test_first_upgrade_reserves_for_safe_mine_but_releases_for_emergencies():
         assert [dict(team=0, unit=4, kind='produce', type='extractorT3')] == squad.orders(state, player, None)
 
 
+def test_outpost_under_siege_gets_reinforcements_before_flak_upgrade():
+    state = dict(width=2400, height=2400, tick=13860, resources=[[1110, 1110]],
+                 terrain=dict(rows=120, cols=120, cells='3' * 14400))
+    units = [unit(1, 'commandCenter', x=550, y=2110, building=True, combat=False),
+             unit(2, 'extractorT1', x=1110, y=1110, building=True, combat=False),
+             unit(3, 'c_antiAirTurret', x=1140, y=1200, building=True, combat=False,
+                  options={'c_antiAirTurretT2': 1200}),
+             unit(4, 'landFactory', x=730, y=2110, building=True, combat=False, options={'c_tank': 350}),
+             unit(5, 'c_artillery', x=1136, y=824, side='enemy', range=290)]
+    roster = {'landFactory': dict(factory=True), 'c_tank': dict(movement='LAND', speed=1, max_hp=210,
+              targets={'ground': True}, weapons=[dict(can_attack=True, damage=25, delay_ticks=30)])}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        orders = squad.orders(state, dict(team=0, credits=1337, units=units), None)
+        assert ['c_tank'] == [o['type'] for o in orders]
+
+
+def test_early_relief_cannot_starve_first_upgrade_and_resumes_during_construction():
+    state = dict(width=2400, height=2400, tick=7380, resources=[])
+    units = [unit(1, 'commandCenter', building=True, combat=False),
+             unit(2, 'extractorT2', building=True, combat=False),
+             unit(3, 'extractorT2', x=800, building=True, combat=False),
+             unit(4, 'airFactory', building=True, combat=False, options={'lightGunship': 250}),
+             unit(5, 'c_artillery', x=850, side='enemy', range=290)]
+    roster = {'airFactory': dict(factory=True), 'lightGunship': dict(movement='AIR', speed=1, max_hp=50,
+              targets={'ground': True}, weapons=[dict(can_attack=True, damage=10, delay_ticks=40)])}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        player = dict(team=0, credits=735, units=units)
+        assert 'lightGunship' == squad.orders(state, player, None)[0]['type']
+        state['tick'] = 9000
+        assert [] == squad.orders(state, player, None)
+        units[1].update(queued=1, busy=True)
+        assert 'lightGunship' == squad.orders(state, player | dict(credits=2000), None)[0]['type']
+
+
+def test_standard_factory_uses_an_available_mod_replacement():
+    state = dict(width=2400, height=2400, tick=5400, resources=[])
+    units = [unit(1, 'commandCenter', building=True, combat=False),
+             unit(2, 'landFactory', building=True, combat=False, options={'modTank': 450})]
+    roster = {'landFactory': dict(factory=True), 'c_tank': dict(replaced_by='modTank'),
+              'modTank': dict(movement='LAND', speed=1, max_hp=210, targets={'ground': True},
+                              weapons=[dict(can_attack=True, damage=25, delay_ticks=30)])}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        order, = squad.orders(state, dict(team=0, credits=500, units=units), None)
+        assert 'modTank' == order['type']
+
+
 def test_live_mod_factory_and_two_fronts(monkeypatch):
     fighter = dict(type='modFighter', movement='HOVER', speed=2, max_hp=420,
                    can_attack=True, targets={'ground': True},
