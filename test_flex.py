@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from battle import play
-from tactical_flex import SIZE, decode
+from fronts import Fronts
+from tactical_flex import SIZE, Squadron, decode
 
 
 def unit(uid, role, **changes):
@@ -35,6 +36,128 @@ def test_seed_initializes_every_projection_and_training_preserves_center():
     candidate = perturb(center, SHAPES, np.random.default_rng(1), 0, ['wave', 'defense'])
     assert [center.size - 14, center.size - 6] == np.flatnonzero(candidate != center).tolist()
     np.testing.assert_array_equal(center, initial_weights(DEFAULT_SEED, SHAPES))
+
+
+def test_forward_mine_gets_ground_and_air_cover_before_builder_returns_home():
+    state = dict(width=2400, height=2400, tick=3960, resources=[[1110, 1110]],
+                 terrain=dict(rows=120, cols=120, cells='3' * 14400))
+    units = [unit(1, 'commandCenter', x=550, y=2110, building=True, combat=False),
+             unit(2, 'extractorT1', x=1110, y=1110, building=True, combat=False),
+             unit(3, 'builder', x=1144, y=1184, combat=False,
+                  options={'airFactory': 1000, 'c_turret_t1': 500, 'c_antiAirTurret': 600})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        for expected in ('c_turret_t1', 'c_antiAirTurret'):
+            order, = squad.orders(state, dict(team=0, credits=2300, units=units), None)
+            assert expected == order['type']
+            assert 80 <= np.hypot(order['x'] - 1110, order['y'] - 1110) <= 165
+            units.append(unit(len(units) + 1, expected, x=order['x'], y=order['y'],
+                              building=True, combat=False))
+            state['tick'] += 1080
+
+
+def test_sparse_opening_rallies_and_regroups_instead_of_feeding_single_units():
+    hq = unit(1, 'commandCenter', building=True, combat=False)
+    army = [unit(uid, 'c_tank') for uid in range(2, 7)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(dict(width=2200, height=2200, resources=[]), [hq])
+        squad.aggression, squad.recall, squad.nearby_now = 1, 0, []
+        for tick, size, attacking in [(5400, 2, False), (6120, 5, True), (7200, 1, False)]:
+            list(squad.maneuver(0, army[:size], [], 8, tick))
+            assert attacking is squad.attack
+
+
+def test_builders_share_outpost_reservations_but_not_enemy_cover():
+    state = dict(width=2400, height=2400, tick=3960, resources=[[1110, 1110]],
+                 terrain=dict(rows=120, cols=120, cells='3' * 14400))
+    builders = [unit(i, 'builder', x=1100, y=1190, combat=False,
+                     options={'c_turret_t1': 500, 'c_antiAirTurret': 600}) for i in (4, 5)]
+    units = [unit(1, 'commandCenter', building=True, combat=False),
+             unit(2, 'extractorT1', x=1110, y=1110, building=True, combat=False),
+             unit(3, 'c_turret_t1', side='enemy', x=1230, y=1110, building=True, combat=False)]
+    roster = {'extractorT1': dict(range=None), 'c_turret_t1': dict(range=155)}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        player = dict(team=0, credits=450, units=units + builders)
+        assert [] == squad.orders(state, player, None)
+        assert not squad.tried
+        orders = squad.orders(state, player | dict(credits=1100), None)
+        assert ['c_turret_t1', 'c_antiAirTurret'] == [o['type'] for o in orders]
+        assert 2 == len(squad.tried)
+        assert np.hypot(orders[0]['x']-1110, orders[0]['y']-1110) <= 155
+
+
+@pytest.mark.parametrize('coast,expected', [(False, 'airFactory'), (True, 'seaFactory')])
+def test_first_factory_survives_late_return_from_mine(coast, expected):
+    row = '3'*60 + ('4' if coast else '3')*100
+    state = dict(width=3200, height=2000, resources=[], tick=6840,
+                 terrain=dict(rows=100, cols=160, cells=row*100))
+    units = [unit(1, 'commandCenter', x=850, building=True, combat=False),
+             unit(2, 'builder', x=900, combat=False, options={'airFactory': 1000, 'seaFactory': 1000}),
+             unit(3, 'c_antiAirTurret', x=700, combat=False, building=True,
+                  options={'c_antiAirTurretT2': 1200})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        order, = squad.orders(state, dict(team=0, credits=1600, units=units), None)
+        assert expected == order['type']
+
+
+def test_save_for_upgrade_instead_of_buying_a_light_gunship_every_cycle():
+    roster = {'airFactory': dict(factory=True),
+              'lightGunship': dict(speed=1, movement='AIR', max_hp=50, can_attack=True,
+                                   weapons=[dict(can_attack=True, damage=10, delay_ticks=40)])}
+    units = [unit(1, 'commandCenter', building=True, combat=False),
+             unit(2, 'airFactory', building=True, combat=False, options={'lightGunship': 250}),
+             unit(3, 'extractorT2', building=True, combat=False)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        state = dict(tick=14400, resources=[], width=2400, height=2400)
+        assert [] == squad.orders(state, dict(team=0, credits=450, units=units), None)
+        units[1]['options']['upgrade:110'] = 1500
+        order, = squad.orders(state, dict(team=0, credits=1500, units=units), None)
+        assert 'upgrade:110' == order['type']
+
+
+def test_mine_artillery_outranges_siege_and_does_not_starve_home_upgrade():
+    units = [unit(1, 'commandCenter', building=True, combat=False),
+             unit(2, 'extractorT2', building=True, combat=False),
+             unit(3, 'c_turret_t1', x=1080, building=True, combat=False,
+                  options={'c_turret_t2_gun': 1000, 'c_turret_t1_artillery': 1600}),
+             unit(4, 'landFactory', building=True, combat=False, options={'c_tank': 350})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        state = dict(tick=6120, resources=[], width=2400, height=2400)
+        player = dict(team=0, credits=1800, units=units)
+        assert 'c_turret_t1_artillery' == squad.orders(state, player, None)[0]['type']
+        units[2].update(type='c_turret_t1_artillery', options={})
+        state['tick'] = 9900
+        player['credits'] = 3800
+        assert [] == squad.orders(state, player, None)
+        units[1]['options'] = {'extractorT3': 4000}
+        player['credits'] = 4000
+        order, = squad.orders(state, player, None)
+        assert 'extractorT3' == order['type']
+
+
+def test_first_upgrade_reserves_for_safe_mine_but_releases_for_emergencies():
+    units = [unit(1, 'commandCenter', building=True, combat=False),
+             unit(2, 'builder', combat=False, options={'landFactory': 700}),
+             unit(3, 'extractorT2', building=True, combat=False, x=980),
+             unit(4, 'extractorT2', building=True, combat=False, x=300),
+             unit(5, 'airFactory', building=True, combat=False, options={'upgrade:110': 1500})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        state = dict(tick=9000, resources=[], width=2400, height=2400)
+        player = dict(team=0, credits=1600, units=units)
+        assert [] == squad.orders(state, player, None)
+        threatened = player | dict(units=units + [unit(6, 'hoverTank', side='enemy', x=200)])
+        assert squad.orders(state, threatened, None)
+        player['credits'] = 4000
+        assert squad.orders(state, player, None)  # 模组可能根本不提供三级矿。
+        for mine in units[2:4]:
+            mine['options'] = {'extractorT3': 4000}
+        assert [dict(team=0, unit=4, kind='produce', type='extractorT3')] == squad.orders(state, player, None)
 
 
 def test_live_mod_factory_and_two_fronts(monkeypatch):

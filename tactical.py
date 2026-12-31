@@ -79,7 +79,10 @@ class Terrain:
         self.dx, self.dy = dx, dy
         self.mines = {tuple(q) for q in state['resources'] if self.reachable(q)}
         self.fields = points(footprint(land, 5) & (radius > 650) & (xx % 3 == 0) & (yy % 3 == 0))
-        self.sites = points(footprint(reached & ((cells & 2) != 0), 5) & (radius < 540))
+        buildable = footprint(reached & ((cells & 2) != 0), 5)
+        self.sites = points(buildable & (radius < 540))
+        # 可空降的陆地未必能盖塔，前哨同样要求可建且与总部连通。
+        self.outposts = points(buildable & (radius >= 540) & (xx % 3 == 0) & (yy % 3 == 0))
         shore = np.lib.stride_tricks.sliding_window_view(np.pad(reached, 5), (11, 11)).any(axis=(-1, -2))
         self.docks = points(footprint(water, 5) & shore & (radius < 900))
         self.water = float(water.mean())
