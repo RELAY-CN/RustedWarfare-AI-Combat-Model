@@ -103,6 +103,20 @@ def test_first_factory_survives_late_return_from_mine(coast, expected):
         assert expected == order['type']
 
 
+@pytest.mark.parametrize('credits,expected', [(3383, ['airFactory', 'extractorT2']), (3000, ['airFactory'])])
+def test_local_builder_opens_production_before_both_builders_leave_for_side_mines(credits, expected):
+    state = dict(width=2400, height=2400, resources=[[310, 2150], [1110, 1110], [1270, 1290]], tick=1260)
+    units = [unit(1, 'commandCenter', x=550, y=2110, building=True, combat=False),
+             unit(2, 'extractorT1', x=310, y=2150, building=True, combat=False, options={'extractorT2': 1400}),
+             unit(3, 'builder', x=390, y=2110, combat=False, options={'extractorT1': 700, 'airFactory': 1000}),
+             unit(4, 'builder', x=960, y=1500, busy=True, combat=False)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.pending[4] = 'extractorT1', (1270, 1290), 700
+        orders = squad.orders(state, dict(team=0, credits=credits, units=units), None)
+        assert expected == [o['type'] for o in orders]
+
+
 def test_save_for_upgrade_instead_of_buying_a_light_gunship_every_cycle():
     roster = {'airFactory': dict(factory=True),
               'lightGunship': dict(speed=1, movement='AIR', max_hp=50, can_attack=True,

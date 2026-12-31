@@ -243,6 +243,7 @@ class Squadron(BaseSquadron):
                 self.outpost[u['id']] = min(self.ports,key=lambda q:sum(distance(point(v),q)<300 for v in own if v['building'])+4*sum(self.outpost.get(v['id'])==q for v in engineers))
         rush_eng = self.ports and tick<12600 and len(engineers)<len(self.ports)
         local_mines=sum(u['type'].startswith('extractor') and distance(self.home,point(u))<700 for u in own)
+        opening_mines = rush and local_mines > 0 and counts['extractorT1'] >= 2
         self.burst = int(max(4, min(16, round(burst))))
         silo_limit = max(1, min(6, round(silo)))
         target_wing = max(3, round(wave * air / 2)) + min(12, advanced//3)
@@ -260,9 +261,9 @@ class Squadron(BaseSquadron):
         upgrade = None
         save_mine = False
         if not self.rich and not advanced and not emergency and tick >= 7200:
-            ready = [u for u in own if u['type'] == 'extractorT2' and not u.get('busy')]
+            ready = [u for u in own if u['type'] == 'extractorT2' and not u.get('busy') and u['progress'] >= 1]
             if ready and not any(u.get('queued') for u in ready):
-                upgrade = min((u for u in ready if 'extractorT3' in u.get('options', {})),
+                upgrade = min((u for u in ready if 'extractorT3' in (u.get('options') or {})),
                               key=lambda u: distance(point(u), self.home), default=None)
                 # 只剩一矿时先留出一轮补兵的余量，双矿起可更早进入储备。
                 start = 1000 if mines >= 2 else 1800
@@ -330,8 +331,11 @@ class Squadron(BaseSquadron):
                 local = Counter(v for q, v in occupied.items() if q not in hostile and distance(q, self.home) < 650)
                 defenses=sum(n for k,n in local.items() if k.startswith('c_turret'))
                 flak=sum(n for k,n in local.items() if k.startswith('c_antiAir'))
-                opening = (not self.rich and tick >= build_tick and not any(counts[k] for k in
-                           ('landFactory', 'airFactory', 'seaFactory')) and factory in u['options']
+                # 第二矿已派工后，留一辆近基地工程车开厂，避免双车出远门错过首轮出兵。
+                start_now = opening_mines and distance(point(u), self.home) < 500
+                opening = (not self.rich and (tick >= build_tick or start_now)
+                           and not any(counts[k] for k in ('landFactory', 'airFactory', 'seaFactory'))
+                           and factory in u['options']
                            and (factory != 'seaFactory' or tick >= self.next_dock and self.dock_attempt < 30))
                 cover = cover_site = None
                 if outlying and not emergency and not reserve:
@@ -379,7 +383,9 @@ class Squadron(BaseSquadron):
                 action = 'builder'
             elif rush_eng and role.startswith('extractor'):
                 continue
-            elif role == 'extractorT1' and cash > (1300 if tick < 14000 else 2400) * economy and (mines >= threshold or not free or tick > 11000):
+            elif role == 'extractorT1' and (
+                    opening_mines and distance(point(u), self.home) < 600
+                    or cash > (1300 if tick < 14000 else 2400) * economy and (mines >= threshold or not free or tick > 11000)):
                 action = 'extractorT2'
             elif u is upgrade or (role == 'extractorT2' and cash > (14500 if advanced>=8 and counts['c_turret_t3_gun']<2 else 3900) and (not self.ports or engineers or tick > 19000)):
                 action = 'extractorT3'
