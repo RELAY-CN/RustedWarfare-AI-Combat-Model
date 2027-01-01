@@ -405,6 +405,35 @@ def test_profitable_islands_use_coastal_airfields_and_heavy_fleets():
         assert all(o['unit'] != 4 for o in squad.orders(state, player, None))
 
 
+@pytest.mark.parametrize('credits,queued,expected', [
+    (1900, 0, []), (2000, 0, ['upgrade:110']), (5900, 0, []),
+    (6000, 0, ['heavyBattleship']), (2000, 1, ['extractorT2']),
+])
+def test_first_heavy_ship_gets_a_budget_before_coastal_upgrades(credits, queued, expected):
+    row = '3' * 20 + '4' * 60 + '3' * 20
+    state = dict(width=2000, height=1600, tick=21600,
+                 resources=[[130, 610], [1670, 190], [1670, 590], [1670, 990]],
+                 terrain=dict(rows=80, cols=100, cells=row * 80))
+    offers = {'missileShip': 900, 'builderShip': 500}
+    if credits == 2000:
+        offers['upgrade:110'] = 2000
+    if credits >= 6000:
+        offers['heavyBattleship'] = 6000
+    units = [unit(1, 'commandCenter', x=170, y=800, building=True, combat=False),
+             unit(2, 'builder', x=230, y=860, combat=False, options={'c_turret_t1': 500}),
+             unit(3, 'airFactory', x=170, y=990, building=True, combat=False),
+             unit(4, 'seaFactory', x=510, y=810, building=True, combat=False, options=offers, queued=queued),
+             unit(5, 'extractorT1', x=130, y=610, building=True, combat=False, options={'extractorT2': 1400})]
+    units.extend(unit(i, 'extractorT2', x=1670, y=y, building=True, combat=False)
+                 for i, y in enumerate((190, 590, 990), 6))
+    roster = {'heavyBattleship': {'price': {'credits': 6000}}}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        player = dict(team=0, credits=credits, income=390, units=units)
+        orders = squad.orders(state, player, None)
+    assert expected == [o['type'] for o in orders if o['kind'] == 'produce']
+
+
 def test_single_full_silo_fires_at_scouted_production_instead_of_the_owned_midfield():
     with Fronts() as fronts:
         squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
@@ -439,8 +468,23 @@ def test_island_funds_first_silo_before_hidden_quote_then_strikes_a_scouted_base
         silo = unit(5, 'nukeLauncherC', x=order['x'], y=order['y'], building=True,
                     combat=False, ammo=1, canLaunch=True)
         squad.last += 6000
-        assert [dict(team=0, unit=5, kind='launch', x=2850, y=1210)] == list(
-            squad.special_orders(0, [silo], []))
+        assert [] == list(squad.special_orders(0, [silo], []))
+        factory = unit(6, 'airFactory', x=2600, y=500, building=True, combat=False, side='enemy')
+        for ammo in (2, 1):
+            squad.last += 360
+            silo['ammo'] = ammo
+            assert [dict(team=0, unit=5, kind='launch', x=2850, y=1210)] == list(
+                squad.special_orders(0, [silo], [factory]))
+
+
+def test_full_silo_without_a_scouted_target_keeps_the_attack_active():
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.last = 90000
+        squad.route = [(1500, 1500)]
+        silo = unit(1, 'nukeLauncherC', building=True, combat=False, ammo=4, canLaunch=True)
+        assert [] == list(squad.special_orders(0, [silo], []))
+        assert 0 == squad.salvo
 
 
 def test_dropship_returns_to_clear_ground_and_waits_for_the_reserved_passenger():

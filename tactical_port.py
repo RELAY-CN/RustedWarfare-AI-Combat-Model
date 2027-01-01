@@ -14,6 +14,7 @@ FACTORIES = ('landFactory', 'airFactory', 'seaFactory', 'mechFactory')
 MINE_RADIUS = 360  # 前线据点的支援半径，也用于识别相邻的中场矿。
 BUILD_RADIUS = 1150
 REPAIR_RANGE = 230
+FLAGSHIP_COST = 6000  # 原版船厂在余额不足时隐藏重型战舰报价。
 
 
 class Squadron(BaseSquadron):
@@ -330,6 +331,17 @@ class Squadron(BaseSquadron):
         empty_silos = {u['id']: 11000 if u['type'] == 'nukeLauncherC' else 4000 for u in own
                        if u['type'] in SILO_COST and not u.get('ammo') and not u.get('queued')}
         emergency = any(distance(point(u), self.home) < 320 for u in nearby)
+        # 扩矿后需要舰队掩护。船厂正在生产或模组没有该舰时，不冻结其他产线。
+        fleet = (self.island and not self.rich and heavy and not emergency
+                 and counts['heavyBattleship'] < min(3, int(income / 150))
+                 and 'heavyBattleship' in self.roster)
+        shipyard = next((u for u in own if fleet and u['type'] == 'seaFactory' and not u.get('queued')
+                         and not u.get('busy') and u.get('options')
+                         and (cash < FLAGSHIP_COST or 'heavyBattleship' in u['options']
+                              or 'upgrade:110' in u['options'])), None)
+        if shipyard and reserve == 'nukeLauncherC' and not counts['heavyBattleship']:
+            reserve = None
+        saving_for_ship = shipyard and not {'upgrade:110', 'heavyBattleship'} & shipyard['options'].keys()
         if (reserve and cash >= SILO_COST[reserve] and not any(
                 reserve in (u.get('options') or {}) for u in own if u['type'] == 'builder')):
             # 禁核房或模组没有对应报价时，立即释放预算。
@@ -386,7 +398,8 @@ class Squadron(BaseSquadron):
 
         def priority(u):
             role = u['type']
-            return (role not in SILO_COST, role != 'builderShip', u is not upgrade, role not in relief, u not in bridgehead,
+            return (role not in SILO_COST, u is not shipyard, role != 'builderShip', u is not upgrade,
+                    role not in relief, u not in bridgehead,
                     expand_mechs and role != 'builder', grow and role != 'extractorT1', role != 'combatEngineer',
                     role != 'landFactory' or len(engineers) >= len(self.ports),
                     role != 'builder' or tick >= 17000, not role.startswith('extractor'), role != 'builder')
@@ -564,6 +577,8 @@ class Squadron(BaseSquadron):
                     action = 'mechArtillery'
                 else:
                     action = 'mechGun'
+            elif u is shipyard and (counts['builderShip'] or not sea_jobs):
+                action = 'upgrade:110' if 'upgrade:110' in u['options'] else 'heavyBattleship'
             elif (role == 'seaFactory' and 'builderShip' in u['options'] and not emergency
                   and ship_counts[coast] < min(5, (len(coast & sea_jobs) + 2) // 3)):
                 action = 'builderShip'
@@ -669,10 +684,13 @@ class Squadron(BaseSquadron):
                     action = counter
             if action not in u['options'] or cash < u['options'][action]:
                 continue
-            if (save_mine and not air_site and action not in ('extractorT1', 'c_turret_t1', 'builder', 'builderShip')
+            if (save_mine and u is not shipyard and not air_site and action not in ('extractorT1', 'c_turret_t1', 'builder', 'builderShip')
                     and not (grow and action == 'extractorT2')):
                 continue
             cost = u['options'][action]
+            if (saving_for_ship and u is not shipyard and not reserve
+                    and action not in ('builderShip', 'extractorT1', 'builder', 'upgrade:_0')):
+                continue
             if action in ('bomber','heavyInterceptor') and advanced>=5 and not counts['c_turret_t3_gun'] and cash-cost<6500:continue
             if action != 'builder' and u['id'] not in empty_silos and not emergency:
                 saving = SILO_COST[reserve] if reserve and not counts[reserve] and action != reserve else 0
@@ -753,9 +771,12 @@ class Squadron(BaseSquadron):
         stock=sum(u.get('ammo',0) for u in launchers)
         shields = [q for q, (k, _) in self.history.items() if k == 'antiNukeLauncherC']
         hqs = [q for q, (k, _) in self.history.items() if k == 'commandCenter']
-        first_strike = not self.rich and not self.strikes and hqs and not shields and stock
+        # 原版满血总部在第一发后仍有 1500 HP，连续两发避免敌方在间隔中修复。
+        first_strike = not self.rich and not self.strikes and hqs and not shields and stock >= 2
+        factories = [q for q, (k, _) in self.history.items() if 'Factory' in k]
         # 小岛可能只容得下一座井，齐射阈值不能高于现有井的合计备弹上限。
-        if launchers and self.last > self.end and (first_strike or stock >= min(self.burst, len(launchers) * 4)):
+        if (launchers and self.last > self.end and (self.rich or hqs or shields or factories)
+                and (first_strike or stock >= min(self.burst, len(launchers) * 4))):
             self.salvo+=1
             self.end=self.last+1800
             self.shots=0
@@ -766,9 +787,8 @@ class Squadron(BaseSquadron):
             if spent>0:self.confirmed[silo['type']+'_spent']+=spent
             self.ammo[uid]=silo['ammo']
             if self.last>self.end or not silo.get('canLaunch'):continue
-            factories=[q for q,(k,t) in self.history.items() if 'Factory' in k]
             newest=sorted(factories,key=lambda q:-self.history[q][1])
-            options = hqs + shields + newest
+            options = hqs * 2 + shields + newest
             if self.rich:
                 primary = self.route[0]
                 head = hqs[0] if hqs else self.route[1] if len(self.route) > 1 else primary
