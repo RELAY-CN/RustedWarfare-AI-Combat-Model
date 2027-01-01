@@ -25,6 +25,7 @@ class Commander:
         self.target = None
         self.last_attack = -1000
         self.tried = {}
+        self.pending = {}
 
     def orders(self, state, player, choose):
         own = [u for u in player['units'] if u['side'] == 'own']
@@ -39,6 +40,7 @@ class Commander:
         army = [u for u in own if u['combat']]
         counts = Counter(u['type'] for u in own)
         structures = [point(u) for u in player['units'] if u['building']]
+        structures.extend(state.get('mine_claims', ()))
         nearby = [u for u in enemy if distance(point(u), self.home) < 620]
         bases = [u for u in enemy if u['type'] == 'commandCenter']
         if bases:
@@ -83,6 +85,7 @@ class Commander:
                 if action == 'extractorT1':
                     x, y = mines.pop(0)
                     self.tried[x, y] = tick + 2400
+                    self.pending[u['id']] = action, (x, y), u['options'][action]
                 else:
                     # 以基地为中心轮换候选地块，地形不可建时下一次换位。
                     for _ in range(48):

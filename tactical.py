@@ -303,6 +303,21 @@ class Squadron:
                 return x, y
         return None
 
+    def _construction(self, state, player, own, counts):
+        # 先结算本席的在途预算，再加入友军矿位，避免把队友的支出记到本席。
+        cash = player['credits']
+        occupied = {point(u): u['type'] for u in player['units'] if u['building']}
+        for u in own:
+            if u.get('busy') and u['id'] in self.pending:
+                action, site, cost = self.pending[u['id']]
+                if all(distance(site, b) > 40 for b in occupied):
+                    occupied[site] = action
+                    counts[action] += 1
+                    cash -= cost
+        for site in state.get('mine_claims', ()):
+            occupied.setdefault(site, 'extractorT1')
+        return occupied, cash
+
     def orders(self, state, player, choose):
         own = [u for u in player['units'] if u['side'] == 'own']
         if not own:
@@ -322,10 +337,9 @@ class Squadron:
         nearby = [u for u in enemy if distance(self.home, point(u)) < 800]
         wing = [u for u in own if u['type'] in WING]
         counts = Counter(u['type'] for u in own)
-        cash = player['credits']
         advanced = sum(u['type'].startswith('extractorT3') and u['progress'] >= 1 for u in own)
         mines = sum(n for k, n in counts.items() if k.startswith('extractor'))
-        features = np.array([tick/60000, cash/8000, advanced/10, mines/12, len(wing)/24,
+        features = np.array([tick/60000, player['credits']/8000, advanced/10, mines/12, len(wing)/24,
                              len(nearby)/6, sum(u['type'] in AIR for u in nearby)/4])
         wave, guard, factories, tech, threshold, escort, bomb = self.plan(features)
         # 开局只选一次，避免资金波动导致首座工厂反复切换。
@@ -350,14 +364,7 @@ class Squadron:
         # 只跟踪接单机场，队列清空或机场被摧毁后允许其他机场补产。
         if not any(u['id'] == self.transport_factory and u.get('queued') for u in own):
             self.transport_factory = None
-        occupied = {point(u): u['type'] for u in player['units'] if u['building']}
-        for u in own:
-            if u.get('busy') and u['id'] in self.pending:
-                action, site, cost = self.pending[u['id']]
-                if all(distance(site, b) > 40 for b in occupied):
-                    occupied[site] = action
-                    counts[action] += 1
-                    cash -= cost
+        occupied, cash = self._construction(state, player, own, counts)
         reserve = None
         if special and counts['builder'] and tick >= self.next_silo:
             if not counts['antiNukeLauncherC'] and (threatened or counts['nukeLauncherC'] and advanced >= 10):

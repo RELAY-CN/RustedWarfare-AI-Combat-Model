@@ -10,12 +10,34 @@ from pathlib import Path
 from time import perf_counter
 
 from rw_ai_mcp.transport import GameConnection
-from commander import ACTIONS, Commander, teacher
+from commander import ACTIONS, Commander, point, teacher
 from fronts import Fronts
 from roster import load_roster
 
 SCENARIOS = {'1v1': 'Fire Bridge', '2v2': 'Desert (4p)', '3v3': 'Crossing (6p)',
              '4v4': 'Interlocked (8p)', '5v5': 'Crossing Large (10p)', '9v1': 'Wetlands (10p)'}
+
+
+def _mine_claims(players, commanders):
+    # 先看所有席位，再逐席下单。新出现的矿井接替派工占位，矿毁后即可重占。
+    built = {point(u) for p in players for u in p['units']
+             if u['side'] == 'own' and u['type'].startswith('extractor')}
+    claimed = built.copy()
+    for player in players:
+        own = {u['id']: u for u in player['units'] if u['side'] == 'own'}
+        commander = commanders[player['team']]
+        for uid, (action, site, _) in list(commander.pending.items()):
+            if action != 'extractorT1':
+                continue
+            if uid not in own or site in built:
+                # 工人阵亡或已动工，后续重建可立即换人。空闲且未动工则保留本席的失败冷却。
+                commander.tried.pop(site, None)
+                del commander.pending[uid]
+            elif not own[uid].get('busy'):
+                del commander.pending[uid]
+            else:
+                claimed.add(site)
+    return built, claimed
 
 
 async def play(host, mode, name, args, policy):
@@ -91,9 +113,15 @@ async def _match(host, mode, name, args, policy, model, fronts):
     while state['outcome'] == 'playing' and state['tick']-start < args.ticks:
         orders = []
         soldiers = 0
+        if len(commanders) > 1:
+            built, claimed = _mine_claims(state['players'], commanders)
+            state = dict(state, allied_mines=built, mine_claims=claimed)
         for player in state['players']:
             soldiers += sum(u['side']=='own' and u['combat'] for u in player['units'])
-            orders.extend(commanders[player['team']].orders(state, player, choose))
+            batch = commanders[player['team']].orders(state, player, choose)
+            orders.extend(batch)
+            if len(commanders) > 1:
+                claimed.update(point(o) for o in batch if o['kind'] == 'build' and o['type'] == 'extractorT1')
         if tactical:
             choices.update(o.get('type', o['kind']) for o in orders)
         peak = max(peak, soldiers)

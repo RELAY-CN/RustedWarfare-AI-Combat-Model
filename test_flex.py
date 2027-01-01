@@ -1008,3 +1008,60 @@ def test_live_mod_factory_and_two_fronts(monkeypatch):
     assert {'raid': 2, 'main': 4} == report['front_orders']
     assert 2 == report['catalog_size']
     assert [7] == report['teams']
+
+
+@pytest.mark.parametrize('tactics,parameters', [('flex', SIZE), ('port', 299), ('main', 299), ('main', None)])
+def test_allies_split_mines_and_release_only_abandoned_work(tactics, parameters):
+    from commander import teacher
+
+    step = 180 if parameters else 300
+    center = (1100, 1100)
+    side = (900, 1100)
+    players = []
+    for team in (0, 2, 4):
+        units = [unit(team + 10, 'commandCenter', x=1050, y=1900, building=True, combat=False),
+                 unit(team + 20, 'extractorT1', x=1000, y=1850, building=True, combat=False),
+                 unit(team + 30, 'builder', x=1050, y=1900, combat=False, options={'extractorT1': 700})]
+        players.append(dict(team=team, credits=2000, units=units))
+
+    class Game:
+        tick = 720
+
+        async def call(self, method, **params):
+            if method == 'maps':
+                return [{'id': 'SKIRMISH:Crossing'}]
+            if method == 'start':
+                return
+            if method == 'catalog':
+                return {'units': [], 'total': 0}
+            orders = params['orders']
+            jobs = [(o['team'], o['x'], o['y']) for o in orders]
+            if not params['ticks']:
+                assert not jobs
+            elif self.tick == 720:
+                assert [(0, *center), (2, *side)] == jobs
+                players[0]['units'][-1]['busy'] = True
+                players[1]['units'].pop()
+            elif self.tick == 720 + step:
+                # 第一队仍在途，第二队的工程车阵亡，第三队接手侧矿。
+                assert [(4, *side)] == jobs
+                players[0]['units'].pop()
+                players[0]['units'].append(unit(80, 'extractorT1', x=1100, y=1100, building=True, combat=False))
+                players[1]['units'].append(unit(81, 'builder', combat=False, options={'extractorT1': 700}))
+            elif self.tick == 720 + 2 * step:
+                # 第三队已空闲，侧矿可重新派工。中矿已动工，只有第一队观测到了它。
+                assert [(2, *side)] == jobs
+                players[1]['units'][-1]['busy'] = True
+                players[0]['units'].pop()
+            elif self.tick == 720 + 3 * step:
+                assert [(4, *center)] == jobs
+            self.tick += params['ticks']
+            return dict(tick=self.tick, outcome='playing', accepted=len(orders), players=players,
+                        opponents={1: 3, 3: 3, 5: 3}, width=2200, height=2200, resources=[center, side],
+                        terrain=dict(rows=110, cols=110, cells='3' * 12100))
+
+    args = SimpleNamespace(live=False, collect=None, ticks=4 * step, difficulty=3, verbose=False,
+                           weights=Path('candidate.npy' if parameters else 'policy.npz'), tactics=tactics)
+    policy = np.zeros(parameters) if parameters else teacher
+    report = asyncio.run(play(Game(), '3v3', 'Crossing', args, policy))
+    assert {0: 1, 2: 2, 4: 2} == report['issued']

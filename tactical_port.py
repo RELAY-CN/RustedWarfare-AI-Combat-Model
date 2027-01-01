@@ -34,6 +34,7 @@ class Squadron(BaseSquadron):
         self.resources = []
         self.mine_sites = []
         self.center_mine = None
+        self.allied_center = False
         self.board_tick = 0
         self.dock_ids = set()
 
@@ -129,8 +130,8 @@ class Squadron(BaseSquadron):
         return self.roster.get(role, {}).get('range') or 165
 
     def holds_center(self, own):
-        """判断本席位是否已经占用目标中矿，包含施工和升级阶段。"""
-        return self.center_mine is not None and any(
+        """友军中矿动工后即可继续推进，单纯派工仍需掩护。"""
+        return self.allied_center or self.center_mine is not None and any(
             u['type'].startswith('extractor') and distance(point(u), self.center_mine) < 100 for u in own
         )
 
@@ -231,6 +232,7 @@ class Squadron(BaseSquadron):
             return []
         if self.home is None:
             self.deploy(state, own)
+        self.allied_center = self.center_mine in state.get('allied_mines', ())
         tick = state['tick']
         enemy = [u for u in player['units'] if u['side'] == 'enemy']
         self.observe_targets(own, enemy, tick)
@@ -261,7 +263,6 @@ class Squadron(BaseSquadron):
         if docks - self.dock_ids:
             self.dock_attempt = 0
         self.dock_ids = docks
-        cash = player['credits']
         advanced = sum(u['type'].startswith('extractorT3') and u['progress'] >= 1 for u in own)
         mines = sum(n for k, n in counts.items() if k.startswith('extractor'))
         (wave, guard, factories, tech, threshold, escort, bomb, self.aggression, defense,
@@ -296,15 +297,8 @@ class Squadron(BaseSquadron):
         # 只跟踪接单机场，队列清空或机场被摧毁后允许其他机场补产。
         if not any(u['id'] == self.transport_factory and u.get('queued') for u in own):
             self.transport_factory = None
-        occupied = {point(u): u['type'] for u in player['units'] if u['building']}
+        occupied, cash = self._construction(state, player, own, counts)
         hostile = {point(u) for u in enemy if u['building']}
-        for u in own:
-            if u.get('busy') and u['id'] in self.pending:
-                action, site, cost = self.pending[u['id']]
-                if all(distance(site, b) > 40 for b in occupied):
-                    occupied[site] = action
-                    counts[action] += 1
-                    cash -= cost
         reserve = None
         boom = self.rich and tick < 34000
         engineers = [u for u in own if u['type']=='combatEngineer']
@@ -439,6 +433,10 @@ class Squadron(BaseSquadron):
                     if not site:continue
                 cost=u['options'][action]
                 if cash<cost:continue
+                if action == 'extractorT1':
+                    if site in free:
+                        free.remove(site)
+                    sea_jobs.discard(site)
                 self.tried[site]=tick+2700
                 self.pending[u['id']]=action,site,cost
                 occupied[site]=action
