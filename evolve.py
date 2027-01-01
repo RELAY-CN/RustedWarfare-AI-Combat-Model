@@ -20,7 +20,7 @@ def initial_weights(seed, shapes):
     # 用扇入缩放保持各隐藏层处在 tanh 的响应区间；最后一层也必须有随机投影。
     layers = [rng.normal(0, .55 / np.sqrt(shape[0]) if len(shape) == 2 else .05, shape).ravel()
               for shape in shapes]
-    if shapes == tactical_flex.SHAPES:
+    if shapes in (tactical_flex.SHAPES, tactical_flex.LEGACY_SHAPES):
         # 小波次主动推进，优先经济和防御；其余倍率从接近 1 起步。
         layers[-1] += [-1.1, -.8, -1.1, -.2, .45, -.65, -1.05, -.5, -.55, -.4, -.4, -.5, -.25, -.4]
     else:
@@ -61,8 +61,9 @@ async def train(args):
     else:
         center = initial_weights(args.seed, model.SHAPES)
     model.decode(center)
+    shapes = tactical_flex.weight_shapes(center) if model is tactical_flex else tactical.SHAPES
     args.output.mkdir(parents=True, exist_ok=False)
-    metadata = dict(seed=args.seed, tactics=args.tactics, tune=args.tune, modes=args.modes,
+    metadata = dict(seed=args.seed, tactics=args.tactics, parameters=center.size, tune=args.tune, modes=args.modes,
                     maps=args.map, ticks=args.ticks, generations=args.generations,
                     resume_sha256=sha256(args.resume.read_bytes()).hexdigest() if args.resume else None)
     (args.output / 'run.json').write_text(json.dumps(metadata, indent=2), encoding='utf8')
@@ -76,7 +77,7 @@ async def train(args):
             arena = args.map[generation % len(args.map)] if args.map else SCENARIOS[mode]
             for index in range(6):
                 # 全代同一地图、赛制和难度，首局保留原中心作对照。
-                candidate = perturb(center, model.SHAPES, rng, generation, args.tune) if index else center
+                candidate = perturb(center, shapes, rng, generation, args.tune) if index else center
                 args.weights = args.output / f'{generation}-{index}.npy'
                 np.save(args.weights, candidate)
                 result = await play(host, mode, arena, args, candidate)

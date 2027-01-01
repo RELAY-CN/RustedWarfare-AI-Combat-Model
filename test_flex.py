@@ -28,7 +28,7 @@ def test_seed_initializes_every_projection_and_training_preserves_center():
     from tactical_flex import SHAPES
 
     center = initial_weights(DEFAULT_SEED, SHAPES)
-    assert 3158 == center.size
+    assert 16046 == center.size == SIZE
     np.testing.assert_array_equal(center, initial_weights(2637517675, SHAPES))
     other = initial_weights(17, SHAPES)
     for x, y in zip(decode(center)[::2], decode(other)[::2]):
@@ -36,6 +36,49 @@ def test_seed_initializes_every_projection_and_training_preserves_center():
     candidate = perturb(center, SHAPES, np.random.default_rng(1), 0, ['wave', 'defense'])
     assert [center.size - 14, center.size - 6] == np.flatnonzero(candidate != center).tolist()
     np.testing.assert_array_equal(center, initial_weights(DEFAULT_SEED, SHAPES))
+
+
+def test_previous_flex_weights_replay_and_resume_with_their_original_layout():
+    from hashlib import sha256
+    from io import BytesIO
+    from evolve import initial_weights, perturb
+    from tactical_flex import LEGACY_SHAPES, weight_shapes
+
+    seed = 2637517675
+    center = initial_weights(seed, LEGACY_SHAPES)
+    rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
+    for _ in range(3):
+        candidate = perturb(center, weight_shapes(center), rng, 0, None)
+    assert 3158 == candidate.size
+    archive = BytesIO()
+    np.save(archive, candidate, allow_pickle=False)
+    assert 'db3f880372c467917275748f664904273d6d9a270b60972de019ff8457c474c6' == sha256(archive.getvalue()).hexdigest()
+    with Fronts() as fronts:
+        squad = Squadron(candidate, roster={}, fronts=fronts)
+        state = dict(width=2200, height=2200, tick=0, resources=[])
+        hq = unit(1, 'commandCenter', building=True, combat=False, options={'builder': 500})
+        order, = squad.orders(state, dict(team=0, credits=4000, units=[hq]), None)
+        assert 'builder' == order['type']
+        assert (27, 48) == squad.params[0].shape
+
+
+def test_flex_distinguishes_high_incomes_and_mobile_front_composition():
+    from evolve import initial_weights
+    from tactical_flex import SHAPES
+
+    hq = unit(1, 'commandCenter', building=True, combat=False)
+    squadron = [unit(2, 'mechGun'), unit(3, 'mechGun')]
+    with Fronts() as fronts:
+        def decision(income, army):
+            squad = Squadron(initial_weights(2637517675, SHAPES), roster={}, fronts=fronts)
+            state = dict(width=2200, height=2200, tick=24000, resources=[])
+            squad.orders(state, dict(team=0, credits=2000, units=[hq, *army], income=income), None)
+            assert (40, 128) == squad.params[0].shape
+            return squad.smoothed
+        baseline = decision(180, squadron)
+        assert not np.allclose(baseline, decision(500, squadron))
+        escort = unit(3, 'modAAMech', targets={'air': True}, max_shield=500, shield=200)
+        assert not np.allclose(baseline, decision(180, [squadron[0], escort]))
 
 
 def test_forward_mine_gets_ground_and_air_cover_before_builder_returns_home():

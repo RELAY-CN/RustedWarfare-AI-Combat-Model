@@ -126,6 +126,12 @@ class Squadron(BaseSquadron):
         # 旧宿主不提供射程时，以原版一级枪塔的覆盖范围保守布防。
         return self.roster.get(role, {}).get('range') or 165
 
+    def holds_center(self, own):
+        """判断本席位是否已经占用目标中矿，包含施工和升级阶段。"""
+        return self.center_mine is not None and any(
+            u['type'].startswith('extractor') and distance(point(u), self.center_mine) < 100 for u in own
+        )
+
     def site(self, state, occupied, action, *, outpost=None):
         if self.terrain:
             sea = action == 'seaFactory'
@@ -839,9 +845,7 @@ class Squadron(BaseSquadron):
                 u = dict(u, shield_regen=row['shield_regen'])
             army.append(u)
         wave=max(3,round(wave*.60))
-        center_owned = self.center_mine is None or any(
-            u['type'].startswith('extractor') and distance(point(u), self.center_mine) < 100 for u in own
-        )
+        center_owned = self.center_mine is None or self.holds_center(own)
         aim = self.center_mine if not center_owned else self.route[self.index]
         # 陆路纵队沿可达路线推进，隔岸目标仍保留给海空兵力和战略武器。
         ground_push = (self.center_mine and self.terrain.reachable(aim)
