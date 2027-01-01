@@ -68,6 +68,29 @@ def test_sparse_opening_rallies_and_regroups_instead_of_feeding_single_units():
             assert attacking is squad.attack
 
 
+def test_home_threat_redirects_main_attack_and_preserves_economy_raid():
+    state = dict(width=2200, height=2200, resources=[])
+    hq = unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False)
+    threat = unit(20, 'heavyTank', x=990, y=1400, side='enemy')
+    distant = unit(21, 'extractorT1', x=1590, y=1050, side='enemy', building=True)
+    army = [unit(uid, 'c_tank', x=990 + uid, y=1670) for uid in range(2, 8)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(state, [hq])
+        squad.attack = True
+        squad.aggression = .82
+        squad.recall = 0
+        squad.nearby_now = [threat]
+        orders = list(squad.maneuver(0, army, [threat, distant], 6, 7200))
+    assert squad.attack
+    assert {(threat['x'], threat['y'])} == {
+        (order['x'], order['y']) for order in orders if order['unit'] in {4, 5, 6, 7}
+    }
+    assert {(distant['x'], distant['y'])} == {
+        (order['x'], order['y']) for order in orders if order['unit'] in {2, 3}
+    }
+
+
 def test_newly_built_aircraft_must_reach_forward_mine_before_first_push():
     hq = unit(1, 'commandCenter', x=550, y=2110, building=True, combat=False)
     wing = [unit(i, 'lightGunship', x=x, y=y, airborne=True) for i, (x, y) in
@@ -123,6 +146,287 @@ def test_builders_share_outpost_reservations_but_not_enemy_cover():
         assert ['c_turret_t1', 'c_antiAirTurret'] == [o['type'] for o in orders]
         assert 2 == len(squad.tried)
         assert np.hypot(orders[0]['x']-1110, orders[0]['y']-1110) <= 155
+
+
+def test_first_expansion_claims_and_stages_on_the_reachable_midfield_mine():
+    resources = [[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]]
+    state = dict(width=2200, height=2200, tick=720, resources=resources,
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    units = [unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False),
+             unit(2, 'extractorT1', x=1070, y=1790, building=True, combat=False),
+             unit(3, 'builder', x=980, y=1600, combat=False,
+                  options={'extractorT1': 700, 'airFactory': 1000}),
+             unit(4, 'builder', x=1000, y=1650, combat=False,
+                  options={'extractorT1': 700})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        orders = squad.orders(state, dict(team=0, credits=2500, units=units), None)
+    assert (1590, 1050) == squad.center_mine
+    assert (1590, 1050) == squad.route[0]
+    assert [(1590, 1050), (470, 1070)] == squad.route[:2]
+    assert (1590, 1050) == squad.rally
+    assert (1590.0, 1050.0) in {(o['x'], o['y']) for o in orders if o.get('type') == 'extractorT1'}
+
+
+@pytest.mark.parametrize('bridge,expected', [(True, (1230, 1210)), (False, (2350, 1250))])
+def test_two_sides_sends_the_second_builder_to_reachable_center_beyond_local_radius(bridge, expected):
+    # Two Sides 的两处中矿都在基地 1150 以外，断桥时只能开采同岸的矿。
+    row = '3' * 75 + ('3' if bridge else '4') + '3' * 44
+    state = dict(width=2400, height=2400, tick=720,
+                 resources=[[1230, 1050], [1230, 1210], [2350, 1250], [1510, 2170], [2270, 2210]],
+                 terrain=dict(rows=120, cols=120, cells=row * 120))
+    units = [unit(1, 'commandCenter', x=2130, y=2170, building=True, combat=False),
+             unit(2, 'extractorT1', x=2270, y=2210, building=True, combat=False),
+             unit(3, 'builder', x=2130, y=2250, combat=False, options={'extractorT1': 700})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        order, = squad.orders(state, dict(team=0, credits=3124, units=units), None)
+        assert expected == (order['x'], order['y']) == squad.route[0] == squad.rally
+        if bridge:
+            assert (1230, 1050) == squad.route[1]
+
+
+@pytest.mark.parametrize(('tick', 'factory', 'expected'), [
+    (3240, False, 'landFactory'),
+    (9000, True, 'airFactory'),
+])
+def test_high_water_land_connected_map_opens_ground_then_air_factory(tick, factory, expected):
+    cells = bytearray([4] * (110 * 110))
+    for y in range(20, 92):
+        for x in range(45, 87):
+            cells[y * 110 + x] = 3
+    terrain = dict(rows=110, cols=110, cells=''.join(format(cell, 'x') for cell in cells))
+    resources = [[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]]
+    state = dict(width=2200, height=2200, tick=tick, resources=resources, terrain=terrain)
+    units = [unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False),
+             unit(2, 'extractorT1', x=1070, y=1790, building=True, combat=False),
+             unit(3, 'builder', x=980, y=1600, combat=False,
+                  options={'airFactory': 1000, 'landFactory': 700, 'seaFactory': 1000})]
+    if factory:
+        units.extend((unit(4, 'extractorT1', x=1590, y=1050, building=True, combat=False),
+                      unit(5, 'landFactory', x=1090, y=1670, building=True, combat=False,
+                           options={'c_tank': 350})))
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.strategy = lambda *args: (6, 3, 1.5, 2, 3, 1, .8, 1, 1, 1, 1, 4, 10, 1)
+        orders = squad.orders(state, dict(team=0, credits=2500, units=units), None)
+    assert squad.terrain.water > .5
+    assert squad.terrain.docks
+    assert squad.terrain.reachable(squad.center_mine)
+    assert not squad.island
+    assert expected == next(o['type'] for o in orders if o['kind'] == 'build')
+    assert 'landFactory' == squad.opening[0]
+
+
+@pytest.mark.parametrize('credits,expected', [(2500, 'airFactory'), (800, 'c_turret_t1')])
+def test_island_completes_first_air_factory_without_starving_midfield_defense(credits, expected):
+    cells = bytearray([4] * (110 * 110))
+    for y in range(20, 92):
+        for x in range(20, 66):
+            cells[y * 110 + x] = 3
+    terrain = dict(rows=110, cols=110, cells=''.join(format(cell, 'x') for cell in cells))
+    resources = [[1150, 1050], [310, 1690], [750, 1800]]
+    state = dict(width=2200, height=2200, tick=9000, resources=resources, terrain=terrain)
+    units = [unit(1, 'commandCenter', x=550, y=1670, building=True, combat=False),
+             unit(2, 'extractorT1', x=310, y=1690, building=True, combat=False),
+             unit(3, 'extractorT2', x=1150, y=1050, building=True, combat=False),
+             unit(4, 'landFactory', x=650, y=1670, building=True, combat=False),
+             unit(5, 'builder', x=1150, y=1050, combat=False,
+                  options={'airFactory': 1000, 'c_turret_t1': 500, 'extractorT1': 700})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        orders = squad.orders(state, dict(team=0, credits=credits, units=units), None)
+    assert squad.island
+    assert squad.terrain.reachable((1150, 1050))
+    assert [expected] == [o['type'] for o in orders if o['kind'] == 'build']
+
+
+@pytest.mark.parametrize('credits,expected', [(4000, ['c_interceptor']), (500, [])])
+def test_air_factory_answers_visible_air_threat_instead_of_building_ground_only_gunships(credits, expected):
+    state = dict(width=2200, height=2200, tick=15000,
+                 resources=[[1070, 1790], [1590, 1050], [470, 1070]],
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    roster = {
+        'airFactory': {'factory': True},
+        'c_interceptor': {'movement': 'AIR', 'speed': 2.4, 'can_attack': True,
+                          'targets': {'air': True}, 'max_hp': 250, 'credits': 600,
+                          'weapons': [{'can_attack': True, 'damage': 25, 'range': 170}]},
+        'heavyInterceptor': {'movement': 'AIR', 'speed': 2.5, 'airborne': True,
+                             'can_attack': True, 'targets': {'air': True},
+                             'max_hp': 150, 'max_shield': 450,
+                             'weapons': [{'can_attack': True, 'damage': 12, 'range': 170}]},
+        'lightGunship': {'movement': 'AIR', 'speed': 1.1, 'can_attack': True,
+                         'targets': {'ground': True}, 'max_hp': 50, 'credits': 250,
+                         'weapons': [{'can_attack': True, 'damage': 10, 'range': 120}]},
+        'gunShip': {'movement': 'AIR', 'speed': 1.5, 'can_attack': True,
+                    'targets': {'ground': True}, 'max_hp': 100, 'credits': 400,
+                    'weapons': [{'can_attack': True, 'damage': 20, 'range': 170}]},
+    }
+    units = [unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False),
+             unit(2, 'landFactory', x=1090, y=1670, building=True, combat=False),
+             unit(3, 'airFactory', x=1170, y=1670, building=True, combat=False,
+                  options={'c_interceptor': 600, 'lightGunship': 250, 'gunShip': 400}),
+             unit(4, 'lightGunship', airborne=True, targets={'ground': True, 'air': False}),
+             unit(5, 'heavyInterceptor', x=1170, y=1300, side='enemy', airborne=True,
+                  targets={'air': True})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        orders = squad.orders(state, dict(team=0, credits=credits, units=units), None)
+    assert expected == [o['type'] for o in orders if o.get('unit') == 3 and o['kind'] == 'produce']
+
+
+def test_destroyed_land_factory_is_rebuilt_before_reclaiming_another_mine():
+    state = dict(width=2200, height=2200, tick=32400,
+                 resources=[[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]],
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    units = [unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False),
+             unit(2, 'extractorT2', x=1070, y=1790, building=True, combat=False),
+             unit(3, 'airFactory', x=1170, y=1670, building=True, combat=False),
+             unit(4, 'builder', x=990, y=1620, combat=False,
+                  options={'landFactory': 700, 'extractorT1': 700})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={'airFactory': {'factory': True}}, fronts=fronts)
+        orders = squad.orders(state, dict(team=0, credits=1500, units=units), None)
+    assert ['landFactory'] == [o['type'] for o in orders if o.get('unit') == 4 and o['kind'] == 'build']
+
+
+def test_unclaimed_midfield_mine_precedes_visible_enemy_buildings():
+    resources = [[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]]
+    state = dict(width=2200, height=2200, tick=720, resources=resources,
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    hq = unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False)
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(state, [hq])
+        squad.targets[(1800, 300)] = ('commandCenter', 720)
+        squad.attack = True
+        squad.aggression = .82
+        squad.recall = 0
+        squad.nearby_now = []
+        squad.rally = squad.center_mine
+        army = [unit(i, 'tank', x=990 + i, y=1670, combat=True) for i in range(2, 8)]
+        distant = unit(20, 'commandCenter', x=1800, y=300, side='enemy', building=True, combat=False)
+        for tick in (7200, 7560):
+            orders = list(squad.maneuver(0, army, [distant], 6, tick))
+            assert {squad.center_mine} == {(o['x'], o['y']) for o in orders}
+            army[0].update(x=1590, y=1050)
+        assert 0 == squad.index
+
+
+def test_forward_defense_covers_midfield_before_side_mine():
+    resources = [[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]]
+    state = dict(width=2200, height=2200, tick=9000, resources=resources,
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    builder = unit(2, 'builder', x=1590, y=1050, combat=False,
+                   options={'c_turret_t1': 500})
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={'c_turret_t1': dict(range=155)}, fronts=fronts)
+        squad.deploy(state, [unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False)])
+        action, site = squad.mine_defense(state, builder, [(470, 1070), squad.center_mine], {}, set())
+    assert 'c_turret_t1' == action
+    assert np.hypot(site[0] - squad.center_mine[0], site[1] - squad.center_mine[1]) <= 155
+
+
+def test_midfield_adds_second_ground_turret_after_air_cover():
+    resources = [[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]]
+    state = dict(width=2200, height=2200, tick=9000, resources=resources,
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    builder = unit(2, 'builder', x=1590, y=1050, combat=False,
+                   options={'c_turret_t1': 500})
+    occupied = {(1560, 960): 'c_turret_t1', (1500, 1080): 'c_antiAirTurret'}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={'c_turret_t1': dict(range=155)}, fronts=fronts)
+        squad.deploy(state, [unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False)])
+        action, site = squad.mine_defense(state, builder, [(470, 1070), squad.center_mine], occupied, set())
+    assert 'c_turret_t1' == action
+    assert np.hypot(site[0] - squad.center_mine[0], site[1] - squad.center_mine[1]) <= 155
+
+
+def test_attack_keeps_a_ground_guard_at_the_captured_midfield():
+    resources = [[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]]
+    state = dict(width=2200, height=2200, resources=resources,
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    hq = unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False)
+    center = unit(2, 'extractorT1', x=1590, y=1050, building=True, combat=False)
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(state, [hq])
+        squad.attack = True
+        squad.index = 1
+        squad.aggression = .82
+        squad.recall = 0
+        squad.nearby_now = []
+        army = [unit(i, 'tank', x=990 + i, y=1670) for i in range(3, 12)]
+        orders = list(squad.maneuver(0, [center, *army], [], 6, 7200))
+    assert 2 == sum((o['x'], o['y']) == squad.center_mine for o in orders)
+    assert any((o['x'], o['y']) != squad.center_mine for o in orders)
+
+
+def test_paused_attack_keeps_a_guard_at_the_captured_midfield_under_pressure():
+    resources = [[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]]
+    state = dict(width=2200, height=2200, resources=resources,
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    hq = unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False)
+    center = unit(2, 'extractorT1', x=1590, y=1050, building=True, combat=False)
+    navy = unit(20, 'battleShip', x=1600, y=1100, side='enemy')
+    side_threat = unit(21, 'c_tank', x=667, y=953, side='enemy')
+    army = [unit(3, 'c_tank', x=1580, y=1050), unit(4, 'c_tank', x=1590, y=1060)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(state, [hq])
+        squad.rally = squad.center_mine
+        squad.attack = False
+        squad.aggression = .82
+        squad.recall = 0
+        squad.nearby_now = [navy, side_threat]
+        orders = list(squad.maneuver(0, [center, *army], [navy, side_threat], 6, 7200))
+    assert 1 == sum((o['x'], o['y']) == squad.center_mine for o in orders)
+
+
+@pytest.mark.parametrize('attacking', [False, True])
+def test_crossing_keeps_ground_garrison_at_the_captured_mine(attacking):
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={'c_tank': {'movement': 'LAND'}}, fronts=fronts)
+        squad.home = (100, 100)
+        squad.bounds = (1200, 1200)
+        squad.terrain = SimpleNamespace(reachable=lambda q: q[0] < 500, fields=[])
+        squad.route = [(1000, 1000)]
+        squad.center_mine = (300, 300)
+        squad.stage = (200, 200)
+        squad.rally = squad.center_mine
+        squad.attack = attacking
+        squad.push_deadline = 10000
+        squad.aggression = 1
+        squad.recall = 0
+        squad.nearby_now = []
+        mine = unit(1, 'extractorT1', x=300, y=300, building=True, combat=False)
+        tank = unit(2, 'c_tank', x=200, y=200)
+        wing = [unit(i, 'gunShip', x=300, y=300, airborne=True) for i in (3, 4)] if attacking else []
+        orders = list(squad.maneuver(0, [mine, tank, *wing], [], 6, 7200))
+    assert attacking == squad.attack
+    assert [squad.rally] == [(o['x'], o['y']) for o in orders if o['unit'] == 2]
+    assert all((o['x'], o['y']) == (1000, 1000) for o in orders if o['unit'] != 2)
+
+
+@pytest.mark.parametrize(('distance_from_mine', 'expected'), [(300, ['c_tank']), (400, [])])
+def test_frontline_mine_threat_releases_upgrade_reserve_only_in_range(distance_from_mine, expected):
+    resources = [[1010, 270], [1590, 1050], [470, 1070], [1070, 1790]]
+    state = dict(width=2400, height=2400, tick=9000, resources=resources,
+                 terrain=dict(rows=120, cols=120, cells='3' * 14400))
+    hq = unit(1, 'commandCenter', x=990, y=1670, building=True, combat=False)
+    mine = unit(2, 'extractorT2', x=1590, y=1050, building=True, combat=False)
+    home_mine = unit(3, 'extractorT2', x=1070, y=1790, building=True, combat=False)
+    factory = unit(4, 'landFactory', x=730, y=1670, building=True, combat=False,
+                   options={'c_tank': 350})
+    dx, dy = 600 / np.hypot(600, 620), -620 / np.hypot(600, 620)
+    threat = unit(5, 'battleShip', x=1590 + distance_from_mine * dx,
+                  y=1050 + distance_from_mine * dy, side='enemy')
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.strategy = lambda *args: (6, 3, 1.5, 2, 3, 1, .4, 1, 1, 1, 1, 4, 10, 1)
+        orders = squad.orders(state, dict(team=0, credits=1600,
+                                          units=[hq, mine, home_mine, factory, threat]), None)
+    assert expected == [o['type'] for o in orders if o['unit'] == factory['id']]
 
 
 @pytest.mark.parametrize('coast,expected', [(False, 'airFactory'), (True, 'seaFactory')])
