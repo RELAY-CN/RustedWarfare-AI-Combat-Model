@@ -45,6 +45,22 @@ def unpack(weights, shapes):
     return params
 
 
+def _connected(mask, start):
+    rows, cols = mask.shape
+    reached = np.zeros_like(mask)
+    if not mask[start]:
+        return reached
+    stack = [start]
+    reached[start] = True
+    while stack:
+        y, x = stack.pop()
+        for j, i in ((y-1, x), (y+1, x), (y, x-1), (y, x+1)):
+            if 0 <= i < cols and 0 <= j < rows and mask[j, i] and not reached[j, i]:
+                reached[j, i] = True
+                stack.append((j, i))
+    return reached
+
+
 class Terrain:
     def __init__(self, state, home):
         grid = state['terrain']
@@ -56,17 +72,8 @@ class Terrain:
         # 出生建筑和矿点可能占用不可行走格，从离基地最近的陆地开始洪泛。
         yy, xx = np.indices(land.shape)
         radius = np.hypot((xx + .5)*dx - home[0], (yy + .5)*dy - home[1])
-        reached = np.zeros_like(land)
-        if land.any():
-            start = np.unravel_index(np.where(land, radius, np.inf).argmin(), land.shape)
-            stack = [start]
-            reached[start] = True
-            while stack:
-                y, x = stack.pop()
-                for j, i in ((y-1, x), (y+1, x), (y, x-1), (y, x+1)):
-                    if 0 <= i < cols and 0 <= j < rows and land[j, i] and not reached[j, i]:
-                        reached[j, i] = True
-                        stack.append((j, i))
+        start = np.unravel_index(np.where(land, radius, np.inf).argmin(), land.shape)
+        reached = _connected(land, start)
 
         def footprint(mask, size):
             windows = np.lib.stride_tricks.sliding_window_view(np.pad(mask, size//2), (size, size))
@@ -86,6 +93,26 @@ class Terrain:
         shore = np.lib.stride_tricks.sliding_window_view(np.pad(reached, 5), (11, 11)).any(axis=(-1, -2))
         self.docks = points(footprint(water, 5) & shore & (radius < 900))
         self.water = float(water.mean())
+        self._water = water
+        self._remote = {tuple(q) for q in state['resources']} - self.mines
+        self._coasts = []
+
+    def coastal_mines(self, pos):
+        """返回当前水域内工程船可施工、基地陆路不可达的矿点。"""
+        cell = int(pos[1] / self.dy), int(pos[0] / self.dx)
+        rows, cols = self._water.shape
+        if not (0 <= cell[0] < rows and 0 <= cell[1] < cols and self._water[cell]):
+            return frozenset()
+        for region, mines in self._coasts:
+            if region[cell]:
+                return mines
+        # 实机工程船可在约 250 距离施工，给船体靠岸和格心取整留出余量。
+        region = _connected(self._water, cell)
+        y, x = np.nonzero(region)
+        x, y = (x + .5) * self.dx, (y + .5) * self.dy
+        mines = frozenset(q for q in self._remote if ((x-q[0])**2 + (y-q[1])**2 <= 240**2).any())
+        self._coasts.append((region, mines))
+        return mines
 
     def reachable(self, pos):
         # 矿点和建筑中心可能不可通行，检查相邻格能否从基地步行到达。

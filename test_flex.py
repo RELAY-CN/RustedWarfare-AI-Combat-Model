@@ -260,6 +260,61 @@ def test_established_outpost_extends_mining_range_without_sending_workers_across
         assert [] == squad.orders(state, dict(team=0, credits=2000, units=units), None)
 
 
+def test_builder_ships_claim_distinct_coastal_mines_in_their_own_sea():
+    # 中岛隔开两个海盆。右侧海岸和岛屿内陆都超出左侧工程船的施工范围。
+    row = '3' * 20 + '4' * 35 + '3' * 40 + '4' * 35 + '3' * 20
+    state = dict(width=3000, height=1800, tick=0, terrain=dict(rows=90, cols=150, cells=row * 90),
+                 resources=[[150, 950], [1150, 550], [1170, 1250], [1510, 900], [1850, 870]])
+    units = [unit(1, 'commandCenter', x=170, y=800, combat=False, building=True),
+             unit(2, 'seaFactory', x=530, y=920, combat=False, building=True,
+                  options={'builderShip': 500, 'missileShip': 900}),
+             unit(3, 'extractorT1', x=150, y=950, combat=False, building=True)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        player = dict(team=0, credits=3000, units=units)
+        ship, = squad.orders(state, player, None)
+        assert 'builderShip' == ship['type']
+        units[1]['queued'] = 1
+        units.extend(unit(i, 'builderShip', x=690, y=920, combat=False, options={'extractorT1': 700})
+                     for i in (4, 5, 6))
+        state['tick'] = 2160
+        orders = squad.orders(state, player, None)
+        assert ['build', 'build'] == [o['kind'] for o in orders]
+        assert {(1150, 550), (1170, 1250)} == {(o['x'], o['y']) for o in orders}
+        for u in units[3:5]:
+            u['busy'] = True
+        state['tick'] = 5400
+        assert [] == squad.orders(state, player, None)
+        units.append(unit(7, 'seaFactory', x=2130, y=920, combat=False, building=True,
+                          options={'builderShip': 500, 'missileShip': 900}))
+        order, = squad.orders(state, player, None)
+        assert (7, 'builderShip') == (order['unit'], order['type'])
+        units.pop()
+        units[-1]['x'] = 2100
+        order, = squad.orders(state, player, None)
+        assert (1850, 870) == (order['x'], order['y'])
+
+
+def test_shipyard_skips_claimed_or_threatened_coasts():
+    row = '3' * 20 + '4' * 40 + '3' * 20
+    state = dict(width=1600, height=1200, tick=3600, terrain=dict(rows=60, cols=80, cells=row * 60),
+                 resources=[[1300, 250], [1300, 950]])
+    units = [unit(1, 'commandCenter', x=200, y=600, combat=False, building=True),
+             unit(2, 'seaFactory', x=540, y=620, combat=False, building=True,
+                  options={'builderShip': 500, 'missileShip': 900}),
+             unit(3, 'extractorT1', x=1300, y=250, combat=False, side='other', building=True),
+             unit(4, 'battleShip', x=1120, y=980, side='enemy')]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        player = dict(team=0, credits=1500, units=units)
+        assert 'missileShip' == squad.orders(state, player, None)[0]['type']
+        units.pop()
+        state['tick'] += 1800
+        assert 'missileShip' == squad.orders(state, player, None)[0]['type']
+        state['tick'] += 1800
+        assert 'builderShip' == squad.orders(state, player, None)[0]['type']
+
+
 def test_far_bank_mine_requires_a_friendly_screen_before_expansion():
     state = dict(width=2200, height=2200, tick=10800, resources=[[1590, 1050], [1010, 270]],
                  terrain=dict(rows=110, cols=110, cells='3' * 12100))

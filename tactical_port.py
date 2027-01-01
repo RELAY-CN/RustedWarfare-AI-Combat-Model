@@ -258,7 +258,7 @@ class Squadron(BaseSquadron):
                     and can_target(self.roster.get('mechMissile'), aircraft)
                     and any('mechFactory' in (u.get('options') or {}) for u in own if u['type'] == 'builder')):
                 factory = 'mechFactory'
-            if (not self.rich and self.terrain and self.terrain.water > .5 and self.terrain.docks
+            if (not self.rich and self.terrain and (self.island or self.terrain.water > .5) and self.terrain.docks
                     and not self.terrain.reachable(self.route[0])):
                 factory = 'seaFactory'
             self.opening = factory, int(360 * (tech - 2)), max(2, round(wave / 6))
@@ -319,22 +319,30 @@ class Squadron(BaseSquadron):
                 # 双矿首轮救援后主动攒钱，避免每次刚够买轻型机就把储备花掉。
                 start = (1000 if mines >= 2 else 1800) * economy
                 save_mine = upgrade is None and cash < 4000 and (cash >= start or mines >= 2 and tick >= 9000)
-        self.rally = self.center_mine or min(outlying, key=lambda q: distance(q, self.home), default=self.stage)
+        footholds = [q for q in outlying if q in self.terrain.mines]
+        self.rally = self.center_mine or min(footholds, key=lambda q: distance(q, self.home), default=self.stage)
         sites = self.mine_sites
-        if outlying:
+        if footholds:
             # 依托已完工的矿井逐段扩张，前哨丢失后不再派工深入该方向。
             center = state['width'] / 2, state['height'] / 2
             limit = distance(self.home, center) + MINE_RADIUS
             screen = [point(u) for u in own if u['combat'] and can_target(u, {})]
             sites = [q for q in self.terrain.mines if q in self.mine_sites or (
-                any(distance(q, p) < BUILD_RADIUS for p in outlying)
+                any(distance(q, p) < BUILD_RADIUS for p in footholds)
                 and (self.depth(q) < limit or any(distance(q, p) < MINE_RADIUS for p in screen)))]
-        free = [q for q in sites if all(distance(q, b) > 28 for b in occupied)]
+        coasts = {u['id']: self.terrain.coastal_mines(point(u)) for u in own
+                  if special and not self.rich and u['type'] in ('seaFactory', 'builderShip')}
+        # 不同海盆的工程船不能互相替班；同一轮新下单的船也占用该海盆的名额。
+        ship_counts = Counter(coasts[u['id']] for u in own if u['type'] == 'builderShip' and u['id'] in coasts)
+        candidates = set(sites).union(*coasts.values())
+        vacant = {q for q in candidates if all(distance(q, b) > 28 for b in occupied)}
         # 敌人离开视野后仍给前线矿点留出撤离时间，避免连续派出工程车。
-        for q in free:
+        for q in vacant:
             if any(distance(q, point(v)) < MINE_RADIUS for v in enemy):
                 self.tried[q] = tick + 3600
-        free = [q for q in free if tick >= self.tried.get(q, 0)]
+        vacant = {q for q in vacant if tick >= self.tried.get(q, 0)}
+        free = [q for q in sites if q in vacant]
+        sea_jobs = vacant.difference(sites)
         # 矿区受袭且兵力不足一队时，先补能反击的单位，避免静态升级花光增援款。
         reinforce = not self.rich and bool(nearby) and sum(u['combat'] for u in own) < max(3, round(guard))
         relief = {role for role in FACTORIES if reinforce and self.roster.get(role, {}).get('factory')}
@@ -351,7 +359,7 @@ class Squadron(BaseSquadron):
 
         def priority(u):
             role = u['type']
-            return (role not in SILO_COST, u is not upgrade, role not in relief, u not in bridgehead,
+            return (role not in SILO_COST, role != 'builderShip', u is not upgrade, role not in relief, u not in bridgehead,
                     expand_mechs and role != 'builder', grow and role != 'extractorT1', role != 'combatEngineer',
                     role != 'landFactory' or len(engineers) >= len(self.ports),
                     role != 'builder' or tick >= 17000, not role.startswith('extractor'), role != 'builder')
@@ -362,6 +370,7 @@ class Squadron(BaseSquadron):
                 continue
             role = u['type']
             air_site = None
+            coast = coasts.get(u['id'], frozenset())
             if role=='combatEngineer' and u['id'] in self.outpost:
                 center=self.outpost[u['id']]
                 spots=[q for q in self.resources if distance(q,center)<300 and tick>=self.tried.get(q,0)
@@ -396,7 +405,12 @@ class Squadron(BaseSquadron):
                 orders.append(dict(team=player['team'],unit=u['id'],kind='build',type=action,x=site[0],y=site[1]))
                 cash-=cost
                 continue
-            if role == 'builder':
+            if role == 'builderShip':
+                coastal = coast & sea_jobs
+                if not coastal:
+                    continue
+                action = 'extractorT1'
+            elif role == 'builder':
                 # 同轮升级和先前工程车的开支都要从扩建预算中扣除。
                 expand_ready = not self.rich or advanced >= 10 or cash >= 5000
                 local = Counter(v for q, v in occupied.items() if q not in hostile and distance(q, self.home) < 650)
@@ -409,9 +423,9 @@ class Squadron(BaseSquadron):
                            and factory in u['options']
                            and (factory != 'seaFactory' or tick >= self.next_dock and self.dock_attempt < 30))
                 cover = cover_site = None
-                if outlying and not emergency and not reserve:
+                if footholds and not emergency and not reserve:
                     # 多矿扩张先覆盖争夺点，避免每处安全后矿都抢占升级和增援资金。
-                    exposed = [q for q in outlying if not grow or q == self.center_mine
+                    exposed = [q for q in footholds if not grow or q == self.center_mine
                                or any(distance(q, point(v)) < MINE_RADIUS for v in nearby)]
                     cover, cover_site = self.mine_defense(state, u, exposed, occupied, hostile)
                 if (not opening and air_ready and not counts['airFactory'] and not reserve and not empty_silos
@@ -511,6 +525,9 @@ class Squadron(BaseSquadron):
                     action = 'mechArtillery'
                 else:
                     action = 'mechGun'
+            elif (role == 'seaFactory' and 'builderShip' in u['options'] and not emergency
+                  and ship_counts[coast] < min(5, (len(coast & sea_jobs) + 2) // 3)):
+                action = 'builderShip'
             elif role in relief:
                 action = None
             elif role == 'seaFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
@@ -601,7 +618,7 @@ class Squadron(BaseSquadron):
                 continue
             # 保留升级、侦察和运输任务；作战产线按可见敌人和当前可买集合调整。
             if (u['building'] and self.roster.get(role, {}).get('factory') and
-                    action not in ('builder', 'combatEngineer', 'spyDrone', 'dropship', 'upgrade:110') and
+                    action not in ('builder', 'builderShip', 'combatEngineer', 'spyDrone', 'dropship', 'upgrade:110') and
                     not (drop and counts['dropship'] and action == 'c_tank') and
                     (action is None or emergency or self.roster.get(action, {}).get('replaced_by')
                      or self.rich and action not in u['options']
@@ -613,7 +630,7 @@ class Squadron(BaseSquadron):
                     action = counter
             if action not in u['options'] or cash < u['options'][action]:
                 continue
-            if (save_mine and not air_site and action not in ('extractorT1', 'c_turret_t1', 'builder')
+            if (save_mine and not air_site and action not in ('extractorT1', 'c_turret_t1', 'builder', 'builderShip')
                     and not (grow and action == 'extractorT2')):
                 continue
             cost = u['options'][action]
@@ -623,11 +640,15 @@ class Squadron(BaseSquadron):
                 if action not in ('spyDrone','c_turret_t3_gun','c_antiAirTurretT3') and cash - cost < max(saving, sum(empty_silos.values())):
                     continue
             order = dict(team=player['team'], unit=u['id'], kind='produce', type=action)
-            if role == 'builder':
+            if role in ('builder', 'builderShip'):
                 if action == 'extractorT1':
-                    site = min(free, key=lambda q: (q != self.center_mine and local_mines > 0,
-                                                    distance(q, point(u)) + .4*distance(q, self.home)))
-                    free.remove(site)
+                    if role == 'builderShip':
+                        site = min(coastal, key=lambda q: (distance(q, point(u)) + .4*distance(q, self.home), q))
+                        sea_jobs.remove(site)
+                    else:
+                        site = min(free, key=lambda q: (q != self.center_mine and local_mines > 0,
+                                                        distance(q, point(u)) + .4*distance(q, self.home)))
+                        free.remove(site)
                     self.tried[site] = tick + 2700
                     mines += 1
                 else:
@@ -652,6 +673,8 @@ class Squadron(BaseSquadron):
                 self.next_drop = tick + 7200
             if action == 'spyDrone':
                 self.next_scout = tick + 5400
+            if action == 'builderShip':
+                ship_counts[coast] += 1
             if action == 'upgrade:_0':
                 empty_silos.pop(u['id'], None)
             orders.append(order)
