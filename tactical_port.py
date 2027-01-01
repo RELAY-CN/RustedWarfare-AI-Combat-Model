@@ -10,8 +10,10 @@ from tactical import (AA, AIR, DEFENSES, SILO_COST, Terrain, Squadron as BaseSqu
                       decode, expand, SHAPES, SIZE)
 
 __all__ = ['Squadron', 'Terrain', 'decode', 'expand', 'SHAPES', 'SIZE']
-FACTORIES = ('landFactory', 'airFactory', 'seaFactory')
+FACTORIES = ('landFactory', 'airFactory', 'seaFactory', 'mechFactory')
 MINE_RADIUS = 360  # 前线据点的支援半径，也用于识别相邻的中场矿。
+BUILD_RADIUS = 1150
+REPAIR_RANGE = 230
 
 
 class Squadron(BaseSquadron):
@@ -75,7 +77,7 @@ class Squadron(BaseSquadron):
         local = sum(distance(self.home, q) < 600 for q in resources)
         self.rich = local >= 8
         center = state['width'] / 2, state['height'] / 2
-        radius = 550 if self.island and not self.terrain else 1150
+        radius = 550 if self.island and not self.terrain else BUILD_RADIUS
         # 两岸的桥头矿可能超出本地派工圈。开矿、集结和推进共用陆路可达的候选点。
         midfield = not self.rich and self.terrain is not None
         self.mine_sites = [q for q in self.resources if (not self.terrain or q in resources) and (
@@ -92,7 +94,7 @@ class Squadron(BaseSquadron):
             self.push_deadline = 49000
             self.mine_front = max((p for p in resources if distance(self.home, p) < 600),
                                   key=lambda p: distance(self.home, p))
-        self.workers = min(5, max(2, local))
+        self.workers = min(5, max(2, local, (len(self.mine_sites) + 1) // 2))
         # 从对角出生位附近的密集矿区切入，避免先绕到无人侧翼。
         pools = [p for p in state['resources'] if distance(p, self.home) > 950]
         if pools and self.rich and not self.island:
@@ -136,7 +138,7 @@ class Squadron(BaseSquadron):
             if outpost:
                 # 远矿只在同一片可达陆地上布防，炮塔射程至少覆盖矿井。
                 anchor = outpost
-                reach = self.turret_range(action)
+                reach = REPAIR_RANGE if action == 'repairbay' else self.turret_range(action)
                 candidates = [q for q in self.terrain.outposts if distance(q, anchor) <= reach]
             if valuable:
                 anchor = self.reserved.get(action, (self.home[0]-180*self.forward[0], self.home[1]-180*self.forward[1]))
@@ -149,14 +151,14 @@ class Squadron(BaseSquadron):
                     anchor = self.mine_front
             reserved = [pos for role, pos in self.reserved.items() if role != action and not (action=='nukeLauncherC' and role.startswith('extra'))]
             neighbors = {(x+dx, y) for (x, y), role in occupied.items()
-                         if role in ('landFactory', 'airFactory') for dx in (-80, 80)}
+                         if role in ('landFactory', 'mechFactory', 'airFactory') for dx in (-80, 80)}
 
             def rank(q):
                 if sea and not self.rich:
                     # 海岸向外开口的船厂能更早接应侧矿，避免舰队绕过整座岛。
                     return distance(q, self.route[0]) + .4 * distance(q, self.home)
                 # 工厂横排，后方空间留给能源和发射井。
-                if action in ('landFactory', 'airFactory'):
+                if action in ('landFactory', 'mechFactory', 'airFactory'):
                     return distance(q, anchor) + .5*abs(q[1]-anchor[1]) + max(0, -self.depth(q)) - 100*(q in neighbors)
                 return distance(q, anchor) + (max(0, self.depth(q))*3 if valuable else 0)
 
@@ -190,25 +192,25 @@ class Squadron(BaseSquadron):
         for q in nearby:
             if distance(q, point(builder)) > 280:
                 continue
-            guards = [role for pos, role in occupied.items() if pos not in hostile
-                      and role.startswith(('c_turret', 'c_antiAir')) and distance(pos, q) <= self.turret_range(role)]
-            localguns = sum(role.startswith('c_turret') for role in guards)
-            localaa = sum(role.startswith('c_antiAir') for role in guards)
-            localartillery = sum('artillery' in role for role in guards)
-            for prefix, action in [('c_turret', 'c_turret_t1'), ('c_antiAir', 'c_antiAirTurret')]:
-                count = localguns if prefix == 'c_turret' else localaa
-                if action in builder['options'] and not count:
+            guards = [role for pos, role in occupied.items() if pos not in hostile and role.startswith(DEFENSES)
+                      and distance(pos, q) <= (REPAIR_RANGE if role == 'repairbay' else self.turret_range(role))]
+            guns = sum(role.startswith('c_turret') for role in guards)
+            flak = any(role.startswith('c_antiAir') for role in guards)
+            priorities = []
+            if not guns:
+                priorities.append('c_turret_t1')
+            if not flak:
+                priorities.append('c_antiAirTurret')
+            if q == self.center_mine:
+                if guns == 1:
+                    priorities.append('c_turret_t1')
+                if guns and flak and 'repairbay' not in guards:
+                    priorities.append('repairbay')
+            for action in priorities:
+                if action in builder['options']:
                     site = self.site(state, occupied, action, outpost=q)
                     if site:
                         return action, site
-            if q == self.center_mine and not localartillery and 'c_turret_t1_artillery' in builder['options']:
-                site = self.site(state, occupied, 'c_turret_t1_artillery', outpost=q)
-                if site:
-                    return 'c_turret_t1_artillery', site
-            if q == self.center_mine and localguns < 2 and 'c_turret_t1' in builder['options']:
-                site = self.site(state, occupied, 'c_turret_t1', outpost=q)
-                if site:
-                    return 'c_turret_t1', site
         return None, None
 
     def orders(self, state, player, choose):
@@ -236,8 +238,8 @@ class Squadron(BaseSquadron):
         nearby = [u for u in enemy if distance(self.home, point(u)) < 800 or u['id'] in mine_threats]
         wing = [u for u in own if u['combat'] and u.get('airborne')]
         aircraft = {'airborne': True}
-        air_threats = [u for u in enemy if (u.get('airborne') or u['type'] in AIR)
-                       and can_target(self.roster.get(u['type'], u), aircraft)]
+        # 富矿图已有重型护航编队，远处单架敌机不应挤掉升级、侦察和轰炸机生产。
+        air_threats = [u for u in enemy if not self.rich and u.get('airborne') and u.get('can_attack')]
         air_cover = sum(can_target(v, aircraft) for v in wing)
         counts = Counter(u['type'] for u in own)
         cash = player['credits']
@@ -252,6 +254,10 @@ class Squadron(BaseSquadron):
         if self.opening is None:
             # 中矿已经过陆路筛选，先用陆厂驻军，隔水目标才优先船厂。
             factory = 'airFactory' if not self.center_mine and (self.island or bomb >= .6) else 'landFactory'
+            if (self.center_mine and can_target(self.roster.get('mechGun'), {})
+                    and can_target(self.roster.get('mechMissile'), aircraft)
+                    and any('mechFactory' in (u.get('options') or {}) for u in own if u['type'] == 'builder')):
+                factory = 'mechFactory'
             if (not self.rich and self.terrain and self.terrain.water > .5 and self.terrain.docks
                     and not self.terrain.reachable(self.route[0])):
                 factory = 'seaFactory'
@@ -314,7 +320,16 @@ class Squadron(BaseSquadron):
                 start = (1000 if mines >= 2 else 1800) * economy
                 save_mine = upgrade is None and cash < 4000 and (cash >= start or mines >= 2 and tick >= 9000)
         self.rally = self.center_mine or min(outlying, key=lambda q: distance(q, self.home), default=self.stage)
-        free = [q for q in self.mine_sites if all(distance(q, b) > 28 for b in occupied)]
+        sites = self.mine_sites
+        if outlying:
+            # 依托已完工的矿井逐段扩张，前哨丢失后不再派工深入该方向。
+            center = state['width'] / 2, state['height'] / 2
+            limit = distance(self.home, center) + MINE_RADIUS
+            screen = [point(u) for u in own if u['combat'] and can_target(u, {})]
+            sites = [q for q in self.terrain.mines if q in self.mine_sites or (
+                any(distance(q, p) < BUILD_RADIUS for p in outlying)
+                and (self.depth(q) < limit or any(distance(q, p) < MINE_RADIUS for p in screen)))]
+        free = [q for q in sites if all(distance(q, b) > 28 for b in occupied)]
         # 敌人离开视野后仍给前线矿点留出撤离时间，避免连续派出工程车。
         for q in free:
             if any(distance(q, point(v)) < MINE_RADIUS for v in enemy):
@@ -323,10 +338,21 @@ class Squadron(BaseSquadron):
         # 矿区受袭且兵力不足一队时，先补能反击的单位，避免静态升级花光增援款。
         reinforce = not self.rich and bool(nearby) and sum(u['combat'] for u in own) < max(3, round(guard))
         relief = {role for role in FACTORIES if reinforce and self.roster.get(role, {}).get('factory')}
+        grow = not self.rich and mines >= 4 and not emergency
+        # 一条机甲产线连续生产约需 60/秒，额外留出前哨与扩矿的开支。
+        income = player.get('income') or 0
+        capacity = min(round(factories), int(income / 75))
+        expand_mechs = 0 < counts['mechFactory'] < capacity and not emergency
+        # 最近的直射塔拦截近身单位，外侧炮塔才转为远程火炮。
+        bridgehead = [u for u in own if self.center_mine and u['type'].startswith(('c_turret', 'c_antiAir'))
+                      and distance(point(u), self.center_mine) <= self.turret_range(u['type'])]
+        gun = min((u for u in bridgehead if u['type'].startswith('c_turret') and 'artillery' not in u['type']),
+                  key=lambda u: (u['type'] == 'c_turret_t1', distance(point(u), self.center_mine)), default=None)
 
         def priority(u):
             role = u['type']
-            return (role not in SILO_COST, u is not upgrade, role not in relief, role != 'combatEngineer',
+            return (role not in SILO_COST, u is not upgrade, role not in relief, u not in bridgehead,
+                    expand_mechs and role != 'builder', grow and role != 'extractorT1', role != 'combatEngineer',
                     role != 'landFactory' or len(engineers) >= len(self.ports),
                     role != 'builder' or tick >= 17000, not role.startswith('extractor'), role != 'builder')
 
@@ -384,7 +410,10 @@ class Squadron(BaseSquadron):
                            and (factory != 'seaFactory' or tick >= self.next_dock and self.dock_attempt < 30))
                 cover = cover_site = None
                 if outlying and not emergency and not reserve:
-                    cover, cover_site = self.mine_defense(state, u, outlying, occupied, hostile)
+                    # 多矿扩张先覆盖争夺点，避免每处安全后矿都抢占升级和增援资金。
+                    exposed = [q for q in outlying if not grow or q == self.center_mine
+                               or any(distance(q, point(v)) < MINE_RADIUS for v in nearby)]
+                    cover, cover_site = self.mine_defense(state, u, exposed, occupied, hostile)
                 if (not opening and air_ready and not counts['airFactory'] and not reserve and not empty_silos
                         and 'airFactory' in u['options'] and cash >= u['options']['airFactory']):
                     air_site = self.site(state, occupied, 'airFactory')
@@ -396,16 +425,20 @@ class Squadron(BaseSquadron):
                     action = cover
                 elif opening:
                     action = factory
-                elif not counts['landFactory'] and (
+                elif (expand_mechs and counts['mechFactory'] < capacity and cash >= 1600
+                      and 'mechFactory' in u['options']):
+                    action = 'mechFactory'
+                elif not counts['landFactory'] and not counts['mechFactory'] and (
                         self.ports and mines >= 4 or
                         not self.rich and tick >= 8000 and (not counts['seaFactory'] or cash > 2400)):
                     # 产线被毁后先恢复机动兵力，再把工程车派去扩建矿区。
-                    action = 'landFactory'
+                    action = 'mechFactory' if factory == 'mechFactory' else 'landFactory'
                 elif free and local_mines < 12 and (local_mines < 5 or counts['landFactory'] or not self.ports) and (tick < 17000 or cash > 2400 or mines < 5):
                     action = 'extractorT1'
                 elif rush_eng and tick < 10200:
                     continue
-                elif (expand_ready and tick >= self.next_dock and self.dock_attempt < 30
+                elif (expand_ready and (self.rich or self.island or crossing or water_heavy)
+                      and tick >= self.next_dock and self.dock_attempt < 30
                       and tick >= 9000 + 600 * tech and cash > 1800 and (not self.rich or advanced >= 8)
                       and counts['seaFactory'] < (2 if advanced >= 8 else 1) and 'seaFactory' in u['options']):
                     action = 'seaFactory'
@@ -433,13 +466,17 @@ class Squadron(BaseSquadron):
             elif rush_eng and role.startswith('extractor'):
                 continue
             elif role == 'extractorT1' and (
-                    opening_mines and distance(point(u), self.home) < 600
+                    grow or opening_mines and distance(point(u), self.home) < 600
                     or cash > (1300 if tick < 14000 else 2400) * economy and (mines >= threshold or not free or tick > 11000)):
                 action = 'extractorT2'
             elif u is upgrade or (role == 'extractorT2' and cash > (14500 if advanced>=8 and counts['c_turret_t3_gun']<2 else 3900) and (not self.ports or engineers or tick > 19000)):
                 action = 'extractorT3'
             elif role == 'extractorT3' and cash > 16500 and tick>=49000 and distance(self.home,point(u))<600:
                 action = 'extractorT3_overclocked'
+            elif u is gun and role == 'c_turret_t1':
+                action = 'c_turret_t2_gun'
+            elif role == 'c_antiAirTurret' and u in bridgehead:
+                action = 'c_antiAirTurretT2'
             elif role == 'c_turret_t1' and not self.rich and distance(self.home, point(u)) > 650:
                 # 远矿容易被射程 290 的自行火炮或驱逐舰隔岸拆除。
                 action = 'c_turret_t1_artillery'
@@ -448,7 +485,7 @@ class Squadron(BaseSquadron):
                 continue
             elif role == 'c_turret_t1':
                 action = 'c_turret_t2_gun' if sum(v.startswith(('c_turret_t2_gun','c_turret_t3_gun')) and distance(q,self.home)<600 for q,v in occupied.items()) < 3 else 'c_turret_t1_artillery'
-            elif role == 'c_turret_t2_gun' and cash > 11000 and (distance(self.home,point(u))<600 or counts['c_turret_t3_gun']>=1):
+            elif role == 'c_turret_t2_gun' and cash >= 11000 and (u is gun or distance(self.home,point(u))<600 or counts['c_turret_t3_gun']>=1):
                 action = 'c_turret_t3_gun'
             elif role == 'c_antiAirTurretT2' and cash > 12000 and (counts['c_turret_t3_gun']>0):
                 action = 'c_antiAirTurretT3'
@@ -464,6 +501,16 @@ class Squadron(BaseSquadron):
                 action = 'fabricatorT3'
             elif role == 'landFactory' and not counts['commandCenter'] and counts['builder'] < 4:
                 action = 'builder'
+            elif role == 'mechFactory':
+                # 防空跟随地面纵队，前排和护航到位后再补能越过炮塔射程的火炮。
+                guns = counts['mechGun']
+                missiles = counts['mechMissile']
+                if guns >= max(2, round(missiles * escort)) or not missiles and any(v.get('airborne') for v in nearby):
+                    action = 'mechMissile'
+                elif missiles and guns >= 2 * (1 + counts['mechArtillery']):
+                    action = 'mechArtillery'
+                else:
+                    action = 'mechGun'
             elif role in relief:
                 action = None
             elif role == 'seaFactory' and (advanced >= 3 or cash > 3000 or mines < 6):
@@ -558,7 +605,7 @@ class Squadron(BaseSquadron):
                     not (drop and counts['dropship'] and action == 'c_tank') and
                     (action is None or emergency or self.roster.get(action, {}).get('replaced_by')
                      or self.rich and action not in u['options']
-                     or not self.rich and nearby and action in u['options'])):
+                     or not self.rich and nearby and role != 'mechFactory' and action in u['options'])):
                 counter = recruit(u['options'], self.roster,
                                   air_threats if role == 'airFactory' and air_threats else nearby or enemy or ['commandCenter'], cash,
                                   crossing=crossing and not nearby)
@@ -566,7 +613,8 @@ class Squadron(BaseSquadron):
                     action = counter
             if action not in u['options'] or cash < u['options'][action]:
                 continue
-            if save_mine and not air_site and action not in ('extractorT1', 'c_turret_t1', 'builder'):
+            if (save_mine and not air_site and action not in ('extractorT1', 'c_turret_t1', 'builder')
+                    and not (grow and action == 'extractorT2')):
                 continue
             cost = u['options'][action]
             if action in ('bomber','heavyInterceptor') and advanced>=5 and not counts['c_turret_t3_gun'] and cash-cost<6500:continue
@@ -733,8 +781,12 @@ class Squadron(BaseSquadron):
             u['type'].startswith('extractor') and distance(point(u), self.center_mine) < 100 for u in own
         )
         aim = self.center_mine if not center_owned else self.route[self.index]
-        if self.targets and center_owned:
-            aim = min(self.targets, key=lambda pos: (not self.targets[pos][0].startswith('extractor'),
+        # 陆路纵队沿可达路线推进，隔岸目标仍保留给海空兵力和战略武器。
+        ground_push = (self.center_mine and self.terrain.reachable(aim)
+                       and any(kind in ('LAND', 'OVER_CLIFF') for kind in movement.values()))
+        goals = [q for q in self.targets if not ground_push or self.terrain.reachable(q)]
+        if goals and center_owned:
+            aim = min(goals, key=lambda pos: (not self.targets[pos][0].startswith('extractor'),
                       self.targets[pos][0] != 'commandCenter', distance(pos, aim)))
         elif center_owned and self.attack and any(distance(point(u), aim) < 165 for u in army):
             self.index = (self.index + 1) % len(self.route)
@@ -749,7 +801,8 @@ class Squadron(BaseSquadron):
         garrison = {u['id'] for u in army if crossing and movement[u['id']] in ('LAND', 'OVER_CLIFF')
                     and self.terrain.reachable(point(u))}
         mobile = len(army) - len(garrison)
-        if self.attack and mobile < 2:
+        # 一名留守士兵与一名新兵不足以延续进攻。跨水留守部队已从 mobile 扣除。
+        if self.attack and mobile < (3 if self.center_mine and not crossing else 2):
             self.attack = False
             self.push_deadline = tick + 14400
         if not army:
@@ -760,7 +813,10 @@ class Squadron(BaseSquadron):
             minimum = max(3, wave / 2) if crossing else 1
         else:
             minimum = 3
-            threshold_wave = max(3, min(6, round(threshold_wave * .75)))
+            if self.center_mine and not crossing:
+                threshold_wave = max(4, min(12, round(threshold_wave * 1.5)))
+            else:
+                threshold_wave = max(3, min(6, round(threshold_wave * .75)))
             # 新兵出厂不算到位；逾期按可用兵力出击，避免狭窄海岸阻断集结。
             if not self.attack and tick < self.push_deadline:
                 mobile = sum(u['id'] not in garrison and distance(point(u), self.rally) <= 360 for u in army)
@@ -784,6 +840,11 @@ class Squadron(BaseSquadron):
         # 驻防、应急回防和舰队护航先于袭击；每个单位每轮至多一个任务。
         assigned = {uid: self.mine_front if self.attack and self.rich and uid % 2 else self.rally
                     for uid in garrison}
+        if ground_push and self.attack and center_owned and not home_threat and not goals and self.targets:
+            offshore = min(self.targets, key=lambda q: distance(q, aim))
+            for u in army:
+                if (u.get('airborne') or movement[u['id']] in ('WATER', 'HOVER')) and can_target(u, {}):
+                    assigned[u['id']] = offshore
         center_threat = self.center_mine and any(
             distance(point(u), self.center_mine) < MINE_RADIUS for u in enemy
         )
@@ -820,10 +881,12 @@ class Squadron(BaseSquadron):
                 free.append(u)
         raid_aim = aim
         if center_owned:
-            raid_aim = min((q for q, (role, _) in self.targets.items() if role.startswith('extractor')),
+            raid_aim = min((q for q in goals if self.targets[q][0].startswith('extractor')),
                            key=lambda q: distance(q, aim), default=aim)
         # 抢矿时连袭击队也只处理前哨和基地附近的威胁，避免可见远端建筑引走主力。
         targets = enemy if self.attack and center_owned else self.nearby_now
+        if ground_push:
+            targets = [u for u in targets if not u['building'] or self.terrain.reachable(point(u))]
         yield from self.fronts.orders(team, free, targets,
                                       self.home, aim, tick, *self.bounds, raid_aim=raid_aim, attack=self.attack)
         self.front.update(branch for branch, positions in at_front.items() if positions)
