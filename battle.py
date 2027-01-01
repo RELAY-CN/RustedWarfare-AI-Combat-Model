@@ -12,6 +12,7 @@ from time import perf_counter
 from rw_ai_mcp.transport import GameConnection
 from commander import ACTIONS, Commander, point, teacher
 from fronts import Fronts
+from network import DEFAULT_WEIGHTS, weight_path
 from roster import load_roster
 
 SCENARIOS = {'1v1': 'Fire Bridge', '2v2': 'Desert (4p)', '3v3': 'Crossing (6p)',
@@ -193,7 +194,7 @@ if __name__ == '__main__':
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument('--collect', type=Path)
     operation.add_argument('--live', action='store_true')
-    parser.add_argument('--weights', type=Path, default=Path(__file__).with_name('policy.npz'))
+    parser.add_argument('--weights', type=weight_path, default=DEFAULT_WEIGHTS)
     parser.add_argument('--modes', nargs='+', choices=SCENARIOS, default=list(SCENARIOS))
     parser.add_argument('--difficulty', type=int, choices=range(-2, 4), default=3)
     parser.add_argument('--map')

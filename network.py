@@ -8,6 +8,8 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 from commander import ACTIONS, ROLES
 
+MODEL_DIR = Path(__file__).resolve().parent / 'model'
+DEFAULT_WEIGHTS = MODEL_DIR / 'policy.npz'
 SIZES = (len(ROLES) + 19 + len(ACTIONS), 96, 64, len(ACTIONS))
 DEFAULT_SEED = 2637517675
 DEFAULT_SPLIT_SEED = 42
@@ -19,6 +21,22 @@ DEFAULT_BATCH_SIZE = 128
 DEFAULT_LEARNING_RATE = .003
 PROTOCOL_RUNS = 5
 DEFAULT_SEEDS = range(DEFAULT_SEED, DEFAULT_SEED + PROTOCOL_RUNS)
+
+
+def model_path(value):
+    """将相对模型名定位到仓库的 model 目录，保留显式的外部路径。"""
+    path = Path(value)
+    if path.is_absolute() or '..' in path.parts:
+        return path
+    if path.parts[:1] == ('model',):
+        path = path.relative_to('model')
+    return MODEL_DIR / path
+
+
+def weight_path(value):
+    """旧命令显式指定的本地文件优先，迁移后的权重也可直接按文件名加载。"""
+    path = Path(value)
+    return path if path.is_file() else model_path(path)
 
 
 def forward(x, params):
@@ -421,6 +439,7 @@ def _fit(train_x, train_y, validation_x, validation_y, epochs, seed, grad_clip,
 
 
 def _save_params(params, output):
+    output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, suffix='.npz', delete=False) as file:
         tmp = Path(file.name)
     try:
@@ -560,7 +579,7 @@ def evaluate_protocol(path, epochs, seeds=DEFAULT_SEEDS, *, patience=DEFAULT_PAT
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('samples', type=Path)
-    parser.add_argument('--output', type=Path, default=Path('policy.npz'))
+    parser.add_argument('--output', type=model_path, default=DEFAULT_WEIGHTS)
     parser.add_argument('--epochs', type=int, default=100)
     parser.add_argument('--seed', type=int, default=DEFAULT_SEED)
     parser.add_argument('--split-seed', type=int, default=DEFAULT_SPLIT_SEED)

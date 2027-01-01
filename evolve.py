@@ -1,18 +1,35 @@
 """在专用单机宿主上用交叉熵法训练战术网络。"""
 import argparse
 import asyncio
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 
 import numpy as np
 
 from battle import GameConnection, play, SCENARIOS
-from network import DEFAULT_SEED
+from network import DEFAULT_SEED, model_path, weight_path
 import tactical
 import tactical_flex
 
 KNOBS = tuple(tactical_flex.KNOBS)
+
+
+def training_revision():
+    """记录训练开始时的北京时间和源码提交，源码有本地修改时保留标记。"""
+    started = datetime.now(timezone(timedelta(hours=8)))
+    revision = {'started_at': started.isoformat(timespec='seconds')}
+    root = Path(__file__).resolve().parent
+    if not (root / '.git').exists():
+        return revision
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    dirty = subprocess.check_output(['git', 'status', '--porcelain', '--', '*.py'], cwd=root)
+    revision.update(commit=commit, dirty=bool(dirty))
+    if not dirty:
+        revision['version'] = f'{started:%Y-%m-%d_%H:%M:%S}_{commit[:7]}'
+    return revision
 
 
 def initial_weights(seed, shapes):
@@ -62,10 +79,11 @@ async def train(args):
         center = initial_weights(args.seed, model.SHAPES)
     model.decode(center)
     shapes = tactical_flex.weight_shapes(center) if model is tactical_flex else tactical.SHAPES
-    args.output.mkdir(parents=True, exist_ok=False)
-    metadata = dict(seed=args.seed, tactics=args.tactics, parameters=center.size, tune=args.tune, modes=args.modes,
+    metadata = dict(training_revision(), seed=args.seed, tactics=args.tactics, parameters=center.size,
+                    tune=args.tune, modes=args.modes,
                     maps=args.map, ticks=args.ticks, generations=args.generations,
                     resume_sha256=sha256(args.resume.read_bytes()).hexdigest() if args.resume else None)
+    args.output.mkdir(parents=True, exist_ok=False)
     (args.output / 'run.json').write_text(json.dumps(metadata, indent=2), encoding='utf8')
     host = GameConnection()
     args.live = args.collect = args.verbose = False
@@ -96,13 +114,13 @@ async def train(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('output', type=Path)
+    parser.add_argument('output', type=model_path, help='训练目录，相对路径存放在 model/ 下')
     parser.add_argument('--seed', type=int, default=DEFAULT_SEED)
     parser.add_argument('--tactics', choices=('main', 'port', 'flex'), default='main')
     parser.add_argument('--tune', nargs='+', choices=KNOBS)
     parser.add_argument('--generations', type=int, default=20)
     parser.add_argument('--ticks', type=int, default=180000)
-    parser.add_argument('--resume', type=Path)
+    parser.add_argument('--resume', type=weight_path)
     parser.add_argument('--map', action='append')
     parser.add_argument('--modes', nargs='+', choices=SCENARIOS, default=['1v1'])
     args = parser.parse_args()

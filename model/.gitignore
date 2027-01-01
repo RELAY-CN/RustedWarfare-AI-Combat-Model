@@ -1,0 +1,4 @@
+/runs/
+/releases/
+*.npz
+!policy.npz

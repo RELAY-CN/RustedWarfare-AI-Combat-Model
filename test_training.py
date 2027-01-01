@@ -1,7 +1,6 @@
 """覆盖按整局留出、早停、测试隔离、五种子汇总、基线、分层和梯度裁剪。"""
 import copy
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -20,8 +19,6 @@ from network import (
     split_games,
     train,
 )
-
-WEIGHTS = Path(__file__).with_name('policy.npz')
 
 
 def make_sample(legal_indices, label, value=0.0):
@@ -265,7 +262,21 @@ def test_cli_trains_and_evaluates_recorded_games_with_the_same_initial_seed(tmp_
 
 
 def test_old_weights_still_load_with_existing_policy_api():
-    policy = load(WEIGHTS)
+    policy = load(network.DEFAULT_WEIGHTS)
     sample = make_game(0, 2, count=1)['samples'][0][0]
     mask = [bool(bit) for bit in sample[-len(ACTIONS):]]
     assert policy(sample, mask) in [action for action, bit in zip(ACTIONS, mask) if bit]
+
+
+def test_cli_keeps_relative_models_under_model_and_loads_existing_paths(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(network, 'MODEL_DIR', tmp_path / 'model')
+    data = tmp_path / 'games.jsonl'
+    write_games(data, [{'samples': make_game(i, 3)['samples']} for i in range(8)])
+    network.main([str(data), '--epochs', '1', '--quiet', '--output', 'runs/check.npz'])
+    expected = tmp_path / 'model/runs/check.npz'
+    assert expected == network.model_path('model/runs/check.npz') == network.weight_path('runs/check.npz')
+    assert callable(load(expected))
+    assert not (tmp_path / 'runs/check.npz').exists()
+    assert expected == network.model_path(expected)
+    assert data == network.weight_path(data.name).resolve()

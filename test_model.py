@@ -1,7 +1,6 @@
 """覆盖发布权重、训练梯度、非法标签和多席位调度。"""
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,10 +8,7 @@ import pytest
 
 from battle import SCENARIOS, play
 from commander import ACTIONS, ROLES, teacher
-from network import SIZES, forward, gradients, load, train
-
-
-WEIGHTS = Path(__file__).with_name('policy.npz')
+from network import DEFAULT_WEIGHTS as WEIGHTS, SIZES, forward, gradients, load, train
 
 
 def test_policy_masks_and_gradient():

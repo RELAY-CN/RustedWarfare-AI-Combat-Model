@@ -22,6 +22,27 @@ def test_flex_rejects_wrong_network():
         decode(np.zeros(299))
 
 
+def test_training_revision_names_only_clean_source_in_china_time(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    import subprocess
+    import evolve
+
+    source = tmp_path / 'evolve.py'
+    monkeypatch.setattr(evolve, '__file__', str(source))
+    assert 'version' not in evolve.training_revision()
+    subprocess.run(['git', 'init', '-q'], cwd=tmp_path, check=True)
+    subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                    'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'initial'], cwd=tmp_path, check=True)
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=tmp_path, text=True).strip()
+    info = evolve.training_revision()
+    started = datetime.fromisoformat(info['started_at'])
+    assert timedelta(hours=8) == started.utcoffset()
+    assert commit == info['commit']
+    assert f'{started:%Y-%m-%d_%H:%M:%S}_{commit[:7]}' == info['version']
+    source.write_text('# local', encoding='utf8')
+    assert 'version' not in evolve.training_revision()
+
+
 def test_seed_initializes_every_projection_and_training_preserves_center():
     from evolve import initial_weights, perturb
     from network import DEFAULT_SEED
