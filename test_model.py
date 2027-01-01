@@ -136,6 +136,7 @@ def test_joint_push_and_escort():
     from tactical import Squadron, SIZE
     squad = Squadron(np.zeros(SIZE))
     squad.home = (100, 100)
+    squad.bounds = (2000, 2000)
     squad.route = [(100, 1900)]
     army = [dict(id=i, type=role, x=100, y=900) for i, role in
             enumerate(('battleShip', 'heavyHoverTank', 'gunShip'))]
@@ -158,6 +159,7 @@ def test_attack_deadline_and_reinforcements():
     from tactical import Squadron, SIZE
     squad = Squadron(np.zeros(SIZE))
     squad.home = (100, 100)
+    squad.bounds = (2000, 2000)
     squad.stage = (200, 200)
     squad.route = [(100, 1900)]
     army = [dict(id=1, type='hoverTank', x=100, y=100)]
@@ -254,7 +256,7 @@ def test_opening_produces_before_tech(bias, factory, unit):
 def test_scouting_retains_only_positions_until_revisited():
     from tactical import SIZE, Squadron
     squad = Squadron(np.zeros(SIZE))
-    squad.deploy(dict(width=300, height=2000, resources=[]), [dict(type='commandCenter', x=100, y=100)])
+    squad.deploy(dict(width=2000, height=2000, resources=[]), [dict(type='commandCenter', x=100, y=100)])
     plane = dict(id=1, type='gunShip', x=1600, y=1600)
     mine = dict(id=8, type='extractorT2', building=True, x=1700, y=1600, hp=700)
     plane.update(side='own', building=False)
@@ -268,7 +270,7 @@ def test_scouting_retains_only_positions_until_revisited():
     assert dict(team=0, unit=1, kind='attack', x=1700, y=1600) == squad.orders(state, player, None)[0]
     plane['x'] = 1700
     state['tick'] = 18720
-    assert 200 == squad.orders(state, player, None)[0]['x']
+    assert 1900 == squad.orders(state, player, None)[0]['x']
 
 
 def test_rich_opening_develops_mines_before_factory():

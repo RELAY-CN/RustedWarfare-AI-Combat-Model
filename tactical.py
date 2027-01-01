@@ -5,6 +5,7 @@ from math import cos, sin
 import numpy as np
 
 from commander import distance, point
+from fronts import movement_order
 
 AIR = {'c_helicopter', 'gunShip', 'bomber', 'heavyInterceptor', 'c_interceptor',
        'lightGunship', 'missileAirship', 'aaBeamGunship', 'amphibiousJet', 'dropship', 'fireBee'}
@@ -179,6 +180,7 @@ class Squadron:
 
     def deploy(self, state, own):
         base = next((u for u in own if u['type'] == 'commandCenter'), own[0])
+        self.bounds = state['width'], state['height']
         self.home = point(base)
         x, y = self.home
         opposite = (state['width'] - x, state['height'] - y)
@@ -670,7 +672,7 @@ class Squadron:
                         and distance(point(lead), aim) > 500 and distance(point(u), aim) > distance(point(lead), aim)
                         and distance(point(u), point(lead)) > 300):
                     destination = point(lead)
-                yield dict(team=team, unit=u['id'], kind='attack', x=destination[0], y=destination[1])
+                yield movement_order(team, u['id'], 'attack', destination, *self.bounds)
         self.front.update(branch for branch, positions in at_front.items() if positions)
         # 只有同一艘前出舰艇附近同时有陆军和空军才计为协同。
         if any(all(any(distance(ship, pos) <= 360 for pos in at_front[branch])

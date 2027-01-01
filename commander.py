@@ -2,6 +2,8 @@
 from collections import Counter
 from math import cos, sin, hypot
 
+from fronts import movement_order
+
 ACTIONS = ('wait', 'builder', 'extractorT1', 'airFactory', 'c_antiAirTurret', 'c_turret_t1',
            'lightGunship', 'c_interceptor', 'c_helicopter', 'raid', 'defend', 'focus',
            'extractorT2', 'extractorT3', 'upgrade:110', 'gunShip', 'heavyInterceptor')
@@ -125,7 +127,7 @@ class Commander:
                     locations.extend(sorted(state['resources'], key=lambda p: -distance(p, self.home)))
                     target = self.target or locations[(max(0, tick-10000)//2100) % len(locations)]
                 for unit in army:
-                    orders.append(dict(team=player['team'], unit=unit['id'], kind='attack', x=target[0], y=target[1]))
+                    orders.append(movement_order(player['team'], unit['id'], 'attack', target, width, height))
         return orders
 
 

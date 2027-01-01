@@ -988,6 +988,24 @@ def test_standard_factory_uses_an_available_mod_replacement():
         assert 'modTank' == order['type']
 
 
+@pytest.mark.parametrize('target', [(-4.8059196, -0.0055089407), (1999.999999, 2001)])
+def test_recalled_units_stay_inside_the_map_when_enemy_is_pushed_out(target):
+    # 实机可见单位有时越过地图边缘，宿主却会因一条越界回防命令拒收整批。
+    x, y = target
+    sx, sy = (100, 100) if x < 0 else (1900, 1900)
+    hq = unit(1, 'commandCenter', x=sx, y=sy, building=True, combat=False)
+    threat = unit(2, 'c_laserTank', side='enemy', x=x, y=y)
+    troops = [unit(i, 'c_tank', x=sx, y=sy) for i in range(10, 18)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(dict(width=2000, height=2000, resources=[]), [hq])
+        squad.aggression, squad.recall, squad.nearby_now = 1, .5, [threat]
+        orders = list(squad.maneuver(0, troops, [threat], 6, 107640))
+    assert {u['id'] for u in troops} == {o['unit'] for o in orders}
+    assert all(0 <= np.float32(o[k]) < 2000 for o in orders for k in ('x', 'y'))
+    assert 1 == len({(o['x'], o['y']) for o in orders})
+
+
 def test_live_mod_factory_and_two_fronts(monkeypatch):
     fighter = dict(type='modFighter', movement='HOVER', speed=2, max_hp=420,
                    can_attack=True, targets={'ground': True},

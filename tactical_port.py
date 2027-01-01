@@ -5,6 +5,7 @@ from math import cos, sin
 import numpy as np
 
 from commander import distance, point
+from fronts import movement_order
 from roster import recruit, can_target
 from tactical import (AA, AIR, DEFENSES, SILO_COST, Terrain, Squadron as BaseSquadron,
                       decode, expand, SHAPES, SIZE)
@@ -842,7 +843,7 @@ class Squadron(BaseSquadron):
         self.passenger = tank['id']
         if distance(point(plane), point(tank)) > 100 or any(
                 u['building'] and distance(point(plane), point(u)) < 50 for u in own):
-            yield dict(**command, kind='move', x=tank['x'], y=tank['y'])
+            yield movement_order(team, plane['id'], 'move', point(tank), *self.bounds)
         elif not waiting:
             self.board_tick = self.last
             yield dict(team=team, unit=self.passenger, kind='board', target=plane['id'])
@@ -965,8 +966,7 @@ class Squadron(BaseSquadron):
                     and distance(point(u), point(lead)) > 300):
                 assigned.setdefault(uid, point(lead))
             if uid in assigned:
-                x, y = assigned[uid]
-                yield dict(team=team, unit=uid, kind='attack', x=x, y=y)
+                yield movement_order(team, uid, 'attack', assigned[uid], *self.bounds)
             else:
                 free.append(u)
         raid_aim = aim

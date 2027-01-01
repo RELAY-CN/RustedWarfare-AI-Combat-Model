@@ -7,7 +7,7 @@ import struct
 
 from roster import can_target
 
-__all__ = ["Fronts"]
+__all__ = ["Fronts", "movement_order"]
 
 LOW_SHIELD = 0.3
 RECOVER_SHIELD = 0.6
@@ -69,7 +69,8 @@ def _clamp(value, limit):
     return min(max(float(value), 0.0), upper)
 
 
-def _order(team, uid, kind, point, width, height):
+def movement_order(team, uid, kind, point, width, height):
+    """将移动和攻击目标限制在宿主单精度坐标可接受的地图范围内。"""
     return dict(
         team=team,
         unit=uid,
@@ -295,7 +296,7 @@ def _plan_front(units, snapshot, raid_aim):
         if uid is None:
             continue
         if retreating.get(uid):
-            orders.append(_order(team, uid, "move", home, width, height))
+            orders.append(movement_order(team, uid, "move", home, width, height))
             continue
         target = focus if focus is not None and can_target(unit, focus) else _nearest_target(unit, enemy)
         if target is None:
@@ -305,10 +306,10 @@ def _plan_front(units, snapshot, raid_aim):
                 anchor = min(wing, key=lambda p: _distance(_point(unit), p))
                 fraction = min(1, _unit_range(unit) / max(1, _distance(anchor, aim)))
                 point = tuple(a + (b - a) * fraction for a, b in zip(anchor, aim))
-            orders.append(_order(team, uid, "attack", point, width, height))
+            orders.append(movement_order(team, uid, "attack", point, width, height))
             continue
         kind, point = _engage(unit, target, width, height)
-        orders.append(_order(team, uid, kind, point, width, height))
+        orders.append(movement_order(team, uid, kind, point, width, height))
     return orders
 
 
@@ -328,12 +329,12 @@ def _plan_raid(squad, snapshot, raid_aim):
         if uid is None:
             continue
         if retreating.get(uid):
-            orders.append(_order(team, uid, "move", home, width, height))
+            orders.append(movement_order(team, uid, "move", home, width, height))
             continue
         # 每个单位只追自己 can_target 能打的目标，避免集体追不可攻击对象。
         target = _raid_target((unit,), enemy, aim, raid_aim)
         kind, point = _engage(unit, target, width, height)
-        orders.append(_order(team, uid, kind, point, width, height))
+        orders.append(movement_order(team, uid, kind, point, width, height))
     return orders
 
 
