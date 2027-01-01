@@ -93,7 +93,13 @@ class Terrain:
         # 可空降的陆地未必能盖塔，前哨同样要求可建且与总部连通。
         self.outposts = points(buildable & (radius >= 540) & (xx % 3 == 0) & (yy % 3 == 0))
         shore = np.lib.stride_tricks.sliding_window_view(np.pad(reached, 5), (11, 11)).any(axis=(-1, -2))
-        self.docks = points(footprint(water, 5) & shore & (radius < 900))
+        docks = footprint(water, 5) & shore & (radius < 900)
+        self.docks = points(docks)
+        # 近岸浅水格在原版可能拒建，优先选周围不足五格内全为水域的泊位。
+        y, x = np.ogrid[-4:5, -4:5]
+        windows = np.lib.stride_tricks.sliding_window_view(np.pad(water, 4), (9, 9))
+        deep = windows[docks][:, y*y + x*x < 25].all(axis=1)
+        self.deep_docks = {q for q, clear in zip(self.docks, deep) if clear}
         self.water = float(water.mean())
         self._water = water
         self._remote = {tuple(q) for q in state['resources']} - self.mines

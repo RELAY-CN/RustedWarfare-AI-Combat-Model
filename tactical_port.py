@@ -34,6 +34,7 @@ class Squadron(BaseSquadron):
         self.mine_sites = []
         self.center_mine = None
         self.board_tick = 0
+        self.dock_ids = set()
 
     def strategy(self, player, own, enemy, counts, wing, nearby, tick, advanced, mines):
         features = np.array([tick/60000, player['credits']/8000, advanced/10, mines/12, len(wing)/24,
@@ -166,7 +167,7 @@ class Squadron(BaseSquadron):
             def rank(q):
                 if sea and not self.rich:
                     # 海岸向外开口的船厂能更早接应侧矿，避免舰队绕过整座岛。
-                    return distance(q, self.route[0]) + .4 * distance(q, self.home)
+                    return q not in self.terrain.deep_docks, distance(q, self.route[0]) + .4 * distance(q, self.home)
                 # 工厂横排，后方空间留给能源和发射井。
                 if action in ('landFactory', 'mechFactory', 'airFactory'):
                     return distance(q, anchor) + .5*abs(q[1]-anchor[1]) + max(0, -self.depth(q)) - 100*(q in neighbors)
@@ -254,6 +255,11 @@ class Squadron(BaseSquadron):
         air_threats = [u for u in enemy if not heavy and u.get('airborne') and u.get('can_attack')]
         air_cover = sum(can_target(v, aircraft) for v in wing)
         counts = Counter(u['type'] for u in own)
+        # 只限制连续失败次数，完整建成后即使船厂被摧毁也能重新选址。
+        docks = {u['id'] for u in own if u['type'] == 'seaFactory' and u['progress'] >= 1}
+        if docks - self.dock_ids:
+            self.dock_attempt = 0
+        self.dock_ids = docks
         cash = player['credits']
         advanced = sum(u['type'].startswith('extractorT3') and u['progress'] >= 1 for u in own)
         mines = sum(n for k, n in counts.items() if k.startswith('extractor'))

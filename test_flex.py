@@ -358,6 +358,26 @@ def test_shipyard_skips_claimed_or_threatened_coasts():
         assert 'builderShip' == squad.orders(state, player, None)[0]['type']
 
 
+def test_shipyard_prefers_deep_water_then_rebuilds_after_a_confirmed_site():
+    row = '3' * 20 + '4' * 60
+    state = dict(width=1600, height=1200, tick=3600, terrain=dict(rows=60, cols=80, cells=row * 60),
+                 resources=[])
+    hq = unit(1, 'commandCenter', x=270, y=400, combat=False, building=True)
+    builder = unit(2, 'builder', x=370, y=500, combat=False, options={'seaFactory': 1000})
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(state, [hq])
+        squad.route = [(430, 900)]
+        squad.dock_attempt = 29
+        player = dict(team=0, credits=2000, units=[hq, builder])
+        order, = squad.orders(state, player, None)
+        assert order['x'] >= 490
+        dock = unit(3, 'seaFactory', x=order['x'], y=order['y'], combat=False, building=True)
+        squad.orders(dict(state, tick=5400), player | dict(units=[hq, builder, dock]), None)
+        rebuilt, = squad.orders(dict(state, tick=7200), player, None)
+        assert (dock['x'], dock['y']) == (rebuilt['x'], rebuilt['y'])
+
+
 def test_profitable_islands_use_coastal_airfields_and_heavy_fleets():
     row = '3' * 20 + '4' * 55 + '3' * 35
     state = dict(width=2200, height=2200, tick=36000, terrain=dict(rows=110, cols=110, cells=row * 110),
