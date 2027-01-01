@@ -315,6 +315,90 @@ def test_shipyard_skips_claimed_or_threatened_coasts():
         assert 'builderShip' == squad.orders(state, player, None)[0]['type']
 
 
+def test_profitable_islands_use_coastal_airfields_and_heavy_fleets():
+    row = '3' * 20 + '4' * 55 + '3' * 35
+    state = dict(width=2200, height=2200, tick=36000, terrain=dict(rows=110, cols=110, cells=row * 110),
+                 resources=[[1590, 950], [1610, 1550]])
+    units = [unit(1, 'commandCenter', x=200, y=600, combat=False, building=True),
+             unit(2, 'seaFactory', x=540, y=620, combat=False, building=True,
+                  options={'battleShip': 1500, 'missileShip': 900, 'heavyBattleship': 6000}),
+             unit(3, 'extractorT3', x=1590, y=950, combat=False, building=True),
+             unit(4, 'builderShip', x=1390, y=950, combat=False, options={'airFactory': 1000}),
+             unit(5, 'airFactory', x=230, y=830, building=True, combat=False,
+                  options={'lightGunship': 250, 'c_interceptor': 600, 'bomber': 4000, 'heavyInterceptor': 1200}),
+             unit(6, 'heavyInterceptor', airborne=True, targets={'air': True}),
+             unit(7, 'extractorT3', x=1610, y=1550, combat=False, building=True),
+             unit(8, 'heavyInterceptor', x=1000, y=900, airborne=True, side='enemy', targets={'air': True})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        player = dict(team=0, credits=18000, income=420, units=units)
+        orders = {o['unit']: o for o in squad.orders(state, player, None)}
+        assert 'airFactory' == orders[4]['type']
+        assert 1500 < orders[4]['x'] < 1730
+        assert 80 <= np.hypot(orders[4]['x'] - 1590, orders[4]['y'] - 950) <= 240
+        assert 'bomber' == orders[5]['type']
+        assert 'heavyBattleship' == orders[2]['type']
+        units[-1]['x'] = 1300
+        assert all(o['unit'] != 4 for o in squad.orders(state, player, None))
+
+
+def test_single_full_silo_fires_at_scouted_production_instead_of_the_owned_midfield():
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.last = 72000
+        squad.route = [(1200, 900), (1000, 1100)]
+        squad.center_mine = squad.route[0]
+        silo = unit(1, 'nukeLauncherC', x=200, y=300, building=True, combat=False, ammo=4, canLaunch=True)
+        mine = unit(2, 'extractorT2', x=1200, y=900, building=True, combat=False)
+        factory = unit(3, 'airFactory', x=2100, y=1900, building=True, combat=False, side='enemy')
+        ally = unit(4, 'c_tank', x=2000, y=1850, side='other')
+        assert [] == list(squad.special_orders(0, [silo, mine], [factory], [ally]))
+        assert [dict(team=0, unit=1, kind='launch', x=2100, y=1900)] == list(
+            squad.special_orders(0, [silo, mine], [factory]))
+
+
+def test_island_funds_first_silo_before_hidden_quote_then_strikes_a_scouted_base():
+    state = dict(width=3200, height=2400, tick=36000, resources=[],
+                 terrain=dict(rows=120, cols=160, cells=('3' * 40 + '4' * 80 + '3' * 40) * 120))
+    units = [unit(1, 'commandCenter', x=390, y=1190, building=True, combat=False),
+             unit(2, 'builder', x=410, y=1320, combat=False, options={'airFactory': 1000}),
+             unit(3, 'airFactory', x=550, y=1190, building=True, combat=False, options={'heavyInterceptor': 1200}),
+             unit(4, 'commandCenter', x=2850, y=1210, side='enemy', building=True, combat=False)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        player = dict(team=0, credits=44000, units=units, income=450)
+        assert [] == squad.orders(state, player, None)
+        units[1]['options']['nukeLauncherC'] = 45000
+        player['credits'] = 45000
+        order, = squad.orders(state, player, None)
+        assert 'nukeLauncherC' == order['type']
+        assert squad.depth((order['x'], order['y'])) < 100
+        silo = unit(5, 'nukeLauncherC', x=order['x'], y=order['y'], building=True,
+                    combat=False, ammo=1, canLaunch=True)
+        squad.last += 6000
+        assert [dict(team=0, unit=5, kind='launch', x=2850, y=1210)] == list(
+            squad.special_orders(0, [silo], []))
+
+
+def test_dropship_returns_to_clear_ground_and_waits_for_the_reserved_passenger():
+    state = dict(width=1800, height=1800, tick=18000, resources=[],
+                 terrain=dict(rows=90, cols=90, cells='3' * 8100))
+    hq = unit(1, 'commandCenter', x=400, y=1400, building=True, combat=False)
+    plane = unit(2, 'dropship', x=1500, y=400, cargo=0, airborne=True, combat=False)
+    tank = unit(3, 'c_tank', x=640, y=1500)
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(state, [hq])
+        move, = squad.special_orders(0, [hq, plane, tank], [])
+        assert (640, 1500) == (move['x'], move['y'])
+        plane.update(x=640, y=1500, airborne=False)
+        order, = squad.special_orders(0, [hq, plane, tank], [])
+        assert 'board' == order['kind']
+        tank['busy'] = True
+        assert [] == list(squad.special_orders(0, [hq, plane, tank], []))
+        assert tank['id'] == squad.passenger
+
+
 def test_far_bank_mine_requires_a_friendly_screen_before_expansion():
     state = dict(width=2200, height=2200, tick=10800, resources=[[1590, 1050], [1010, 270]],
                  terrain=dict(rows=110, cols=110, cells='3' * 12100))

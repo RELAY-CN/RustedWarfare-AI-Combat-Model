@@ -87,6 +87,8 @@ class Terrain:
         self.mines = {tuple(q) for q in state['resources'] if self.reachable(q)}
         self.fields = points(footprint(land, 5) & (radius > 650) & (xx % 3 == 0) & (yy % 3 == 0))
         buildable = footprint(reached & ((cells & 2) != 0), 5)
+        self.islet_sites = points(footprint(land & ~reached & ((cells & 2) != 0), 5)
+                                  & (xx % 3 == 0) & (yy % 3 == 0))
         self.sites = points(buildable & (radius < 540))
         # 可空降的陆地未必能盖塔，前哨同样要求可建且与总部连通。
         self.outposts = points(buildable & (radius >= 540) & (xx % 3 == 0) & (yy % 3 == 0))
