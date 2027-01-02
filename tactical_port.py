@@ -348,7 +348,8 @@ class Squadron(BaseSquadron):
         if not self.rich and not advanced and not emergency and not mine_threats and tick >= 7200:
             ready = [u for u in own if u['type'] == 'extractorT2' and not u.get('busy') and u['progress'] >= 1]
             if ready and not any(u['type'] == 'extractorT2' and u.get('queued') for u in own):
-                upgrade = min((u for u in ready if 'extractorT3' in (u.get('options') or {})),
+                # 报价按账面余额显示，扣掉在途订单后才知道本轮能否真正升级。
+                upgrade = min((u for u in ready if (u.get('options') or {}).get('extractorT3', np.inf) <= cash),
                               key=lambda u: distance(point(u), self.home), default=None)
                 # 双矿首轮救援后主动攒钱，避免每次刚够买轻型机就把储备花掉。
                 start = (1000 if mines >= 2 else 1800) * economy
@@ -747,7 +748,9 @@ class Squadron(BaseSquadron):
             # 升级中的矿井仍标识已占领的据点，不能因本轮已有生产命令而丢失。
             troops = [u for u in own if u['type'].startswith('extractor')
                       or u['id'] != self.passenger and u['id'] not in assigned]
-            orders.extend(self.maneuver(player['team'], troops, enemy, 4 * group if rush else wave, tick))
+            fortified = gun is not None and gun['progress'] >= 1
+            orders.extend(self.maneuver(player['team'], troops, enemy, 4 * group if rush else wave, tick,
+                                        fortified=fortified))
         return orders
 
     def special_orders(self, team, own, enemy, others=()):
@@ -857,7 +860,7 @@ class Squadron(BaseSquadron):
             if u['building'] and (u['type'] in SILO_COST or distance(self.home, point(u)) > 500):
                 self.targets[point(u)] = (u['type'], tick)
 
-    def maneuver(self, team, own, enemy, wave, tick):
+    def maneuver(self, team, own, enemy, wave, tick, *, fortified=False):
         army = []
         movement = {}
         for u in own:
@@ -879,7 +882,8 @@ class Squadron(BaseSquadron):
         if goals and center_owned:
             aim = min(goals, key=lambda pos: (not self.targets[pos][0].startswith('extractor'),
                       self.targets[pos][0] != 'commandCenter', distance(pos, aim)))
-        elif center_owned and self.attack and any(distance(point(u), aim) < 165 for u in army):
+        elif (center_owned and (self.attack or aim == self.center_mine)
+              and any(distance(point(u), aim) < 165 for u in army)):
             self.index = (self.index + 1) % len(self.route)
             aim = self.route[self.index]
         # 只把能上前线的兵力计入渡海波次，已经空投到对岸的坦克就地参战。
@@ -900,12 +904,20 @@ class Squadron(BaseSquadron):
             self.attack = False
             return
         threshold_wave = wave * self.aggression
+        center_threat = self.center_mine and any(
+            distance(point(u), self.center_mine) < MINE_RADIUS for u in enemy
+        )
         if self.rich:
             minimum = max(3, wave / 2) if crossing else 1
         else:
             minimum = 3
             if self.center_mine and not crossing:
-                threshold_wave = max(4, min(12, round(threshold_wave * 1.5)))
+                # 炮塔可以暂代驻军，首队到齐即可前出。遭遇争夺时仍按网络规模集结。
+                if fortified and center_owned and not center_threat and self.first_push is None:
+                    threshold_wave = minimum
+                else:
+                    factor = .75 if center_owned else 1.5
+                    threshold_wave = max(4, min(12, round(threshold_wave * factor)))
             else:
                 threshold_wave = max(3, min(6, round(threshold_wave * .75)))
             # 新兵出厂不算到位；逾期按可用兵力出击，避免狭窄海岸阻断集结。
@@ -936,10 +948,7 @@ class Squadron(BaseSquadron):
             for u in army:
                 if (u.get('airborne') or movement[u['id']] in ('WATER', 'HOVER')) and can_target(u, {}):
                     assigned[u['id']] = offshore
-        center_threat = self.center_mine and any(
-            distance(point(u), self.center_mine) < MINE_RADIUS for u in enemy
-        )
-        if self.center_mine and center_owned and (self.attack or center_threat):
+        if self.center_mine and center_owned and (center_threat or self.attack and not fortified):
             center_guard = sorted(
                 (u for u in army if not u.get('airborne') and u['id'] not in assigned
                  and can_target(u, {'type': 'extractorT1', 'building': True})),

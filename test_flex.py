@@ -919,6 +919,56 @@ def test_mine_artillery_outranges_siege_and_does_not_starve_home_upgrade():
         assert 'extractorT3' == order['type']
 
 
+@pytest.mark.parametrize('credits,expected', [(4025, []), (4700, ['extractorT3'])])
+def test_visible_upgrade_quote_still_needs_to_cover_a_builder_in_transit(credits, expected):
+    state = dict(width=2400, height=2400, tick=10980, resources=[[2010, 1770]])
+    units = [unit(1, 'commandCenter', building=True, combat=False),
+             unit(2, 'extractorT2', x=310, building=True, combat=False, options={'extractorT3': 4000}),
+             unit(3, 'builder', x=850, combat=False, busy=True),
+             unit(4, 'c_antiAirTurret', x=1150, building=True, combat=False, options={'c_antiAirTurretT2': 1200})]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.pending[3] = 'extractorT1', (2010, 1770), 700
+        orders = squad.orders(state, dict(team=0, credits=credits, units=units), None)
+    assert expected == [o['type'] for o in orders]
+
+
+def test_captured_midfield_launches_a_formed_patrol_before_the_deadline():
+    state = dict(width=2200, height=2200, resources=[[1110, 1110]],
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    hq = unit(1, 'commandCenter', x=250, y=1800, building=True, combat=False)
+    mine = unit(2, 'extractorT1', x=1110, y=1110, building=True, combat=False)
+    army = [unit(i, 'mechGun', x=1100+i, y=1100) for i in range(3, 7)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(state, [hq])
+        squad.rally = squad.center_mine
+        squad.aggression, squad.recall, squad.nearby_now = 1, 0, []
+        list(squad.maneuver(0, [mine, *army[:3]], [], 9, 9000))
+        assert squad.first_push is None
+        orders = list(squad.maneuver(0, [mine, *army], [], 9, 9360))
+        assert 9360 == squad.first_push
+        assert 3 == sum((o['x'], o['y']) != squad.center_mine for o in orders)
+
+
+@pytest.mark.parametrize('tower,progress,depart', [
+    ('c_turret_t2_gun', 1, True), ('c_turret_t1', .9, False), ('c_antiAirTurret', 1, False),
+])
+def test_patrol_leaves_a_working_ground_turret_to_hold_the_bridge(tower, progress, depart):
+    state = dict(width=2400, height=2400, tick=9720, resources=[[1270, 1290]],
+                 terrain=dict(rows=120, cols=120, cells='3' * 14400))
+    units = [unit(1, 'commandCenter', x=550, y=2110, building=True, combat=False),
+             unit(2, 'extractorT1', x=1270, y=1290, building=True, combat=False),
+             unit(3, tower, x=1270, y=1210, building=True, combat=False, progress=progress)]
+    units.extend(unit(i, 'mechGun', x=1250 + i, y=1290) for i in range(4, 7))
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        orders = squad.orders(state, dict(team=0, credits=0, units=units), None)
+        assert depart == squad.attack
+        assert 3 == len(orders)
+        assert all(depart == ((o['x'], o['y']) != squad.center_mine) for o in orders)
+
+
 def test_first_upgrade_reserves_for_safe_mine_but_releases_for_emergencies():
     units = [unit(1, 'commandCenter', building=True, combat=False),
              unit(2, 'builder', combat=False, options={'landFactory': 700}),
