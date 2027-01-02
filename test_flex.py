@@ -480,6 +480,35 @@ def test_profitable_islands_use_coastal_airfields_and_heavy_fleets():
         assert all(o['unit'] != 4 for o in squad.orders(state, player, None))
 
 
+@pytest.mark.parametrize('gap', [True, False])
+def test_hover_barrier_keeps_a_local_guard_and_frees_funds_for_aircraft(gap):
+    # c 为悬浮可过的水面，0 为横断水域的不可通行带，b 为可建造陆地。
+    row = 'b' * 20 + 'c' * 40 + ('0' if gap else 'c') * 5 + 'c' * 65 + 'b' * 20
+    state = dict(width=3000, height=1400, tick=21600, resources=[],
+                 terrain=dict(rows=70, cols=150, cells=row * 70))
+    units = [unit(1, 'commandCenter', x=250, y=700, building=True, combat=False),
+             unit(2, 'seaFactory', x=530, y=700, building=True, combat=False, options={'heavyBattleship': 6000}),
+             unit(3, 'landFactory', x=250, y=450, building=True, combat=False, options={'heavyHoverTank': 1000}),
+             unit(4, 'airFactory', x=250, y=900, building=True, combat=False, options={'bomber': 4000}),
+             unit(5, 'heavyInterceptor', x=260, y=900, airborne=True, targets={'air': True})]
+    units.extend(unit(i, 'heavyHoverTank', x=510, y=410+i) for i in range(10, 21))
+    roster = {'heavyHoverTank': dict(movement='HOVER'), 'heavyBattleship': dict(movement='WATER')}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        orders = squad.orders(state, dict(team=0, units=units, credits=19000, income=420), None)
+        production = {o['type'] for o in orders if o['kind'] == 'produce'}
+        assert ({'bomber'} if gap else {'bomber', 'heavyBattleship', 'heavyHoverTank'}) == production
+        assert gap == (squad.first_push is None)
+        if gap:
+            units.extend(unit(i, 'bomber', airborne=True, x=270, y=820) for i in range(21, 28))
+            probe = unit(50, 'hoverTank', x=810, y=550, side='enemy')
+            squad.nearby_now = [probe]
+            orders = list(squad.maneuver(0, units, [probe], 6, 30000))
+            assert squad.attack
+            assert [810] * 11 == [o['x'] for o in orders if 10 <= o['unit'] <= 20]
+            assert 7 == sum(o['x'] > 2000 for o in orders if o['unit'] >= 21)
+
+
 @pytest.mark.parametrize('credits,queued,expected', [
     (1900, 0, []), (2000, 0, ['upgrade:110']), (5900, 0, []),
     (6000, 0, ['heavyBattleship']), (2000, 1, ['extractorT2']),

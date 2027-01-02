@@ -39,6 +39,7 @@ class Squadron(BaseSquadron):
         self.allied_center = False
         self.board_tick = 0
         self.dock_ids = set()
+        self.air_gap = False
 
     def strategy(self, player, own, enemy, counts, wing, nearby, tick, advanced, mines):
         features = np.array([tick/60000, player['credits']/8000, advanced/10, mines/12, len(wing)/24,
@@ -61,6 +62,7 @@ class Squadron(BaseSquadron):
         self.island = any(u['type'] == 'seaFactory' for u in own)
         if 'terrain' in state:
             self.terrain = Terrain(state, self.home)
+            self.air_gap = not self.terrain.reachable(opposite) and not self.terrain.hover_near(opposite, MINE_RADIUS)
             self.island |= self.terrain.water > .15 and not self.terrain.reachable(opposite) and len(self.terrain.mines) <= 4
             if not self.terrain.docks:
                 self.dock_attempt = 30
@@ -419,8 +421,11 @@ class Squadron(BaseSquadron):
         empty_silos = {u['id']: 11000 if u['type'] == 'nukeLauncherC' else 4000 for u in own
                        if u['type'] in SILO_COST and not u.get('ammo') and not u.get('queued')}
         emergency = any(distance(point(u), self.home) < 320 for u in nearby)
+        # 连悬浮单位也无法通过的地形，只按网络给出的驻防规模保留本地兵力。
+        guard_ready = (self.air_gap and not emergency and
+                       sum(u['combat'] and not u.get('airborne') for u in own) >= max(3, round(guard), mines, len(nearby)))
         # 扩矿后需要舰队掩护。船厂正在生产或模组没有该舰时，不冻结其他产线。
-        fleet = (self.island and not self.rich and heavy and not emergency
+        fleet = (self.island and not self.rich and heavy and not emergency and not guard_ready
                  and counts['heavyBattleship'] < min(3, int(income / 150))
                  and 'heavyBattleship' in self.roster)
         shipyard = next((u for u in own if fleet and u['type'] == 'seaFactory' and not u.get('queued')
@@ -477,8 +482,8 @@ class Squadron(BaseSquadron):
         grow = not self.rich and mines >= 4 and not emergency
         # 一条机甲产线连续生产约需 60/秒，额外留出前哨与扩矿的开支。
         capacity = min(round(factories), int(income / 75))
-        expand_mechs = 0 < counts['mechFactory'] < capacity and not emergency
-        air_limit = min(round(factories * air), int(income / 100))
+        expand_mechs = 0 < counts['mechFactory'] < capacity and not emergency and not guard_ready
+        air_limit = min(round(factories * air), int(income / (70 if self.air_gap else 100)))
         # 最近的直射塔拦截近身单位，外侧炮塔才转为远程火炮。
         bridgehead = [u for u in own if self.center_mine and u['type'].startswith(('c_turret', 'c_antiAir'))
                       and distance(point(u), self.center_mine) <= self.turret_range(u['type'])]
@@ -664,6 +669,8 @@ class Squadron(BaseSquadron):
                 action = 'fabricatorT3'
             elif role == 'landFactory' and not counts['commandCenter'] and counts['builder'] < 4:
                 action = 'builder'
+            elif guard_ready and role in ('mechFactory', 'landFactory'):
+                continue
             elif role == 'mechFactory':
                 # 防空跟随地面纵队，前排和护航到位后再补能越过炮塔射程的火炮。
                 guns = counts['mechGun']
@@ -679,6 +686,8 @@ class Squadron(BaseSquadron):
             elif (role == 'seaFactory' and 'builderShip' in u['options'] and not emergency
                   and ship_counts[coast] < min(5, (len(coast & sea_jobs) + 2) // 3)):
                 action = 'builderShip'
+            elif guard_ready and role == 'seaFactory':
+                continue
             elif role in relief and not heavy:
                 action = None
             elif role == 'seaFactory' and (heavy or advanced >= 3 or cash > 3000 or mines < 6):
@@ -788,7 +797,9 @@ class Squadron(BaseSquadron):
             if (saving_for_ship and u is not shipyard and not reserve
                     and action not in ('builderShip', 'extractorT1', 'builder', 'upgrade:_0')):
                 continue
-            if action in ('bomber','heavyInterceptor') and advanced>=5 and not counts['c_turret_t3_gun'] and cash-cost<6500:continue
+            if (not self.air_gap and action in ('bomber', 'heavyInterceptor') and advanced >= 5
+                    and not counts['c_turret_t3_gun'] and cash - cost < 6500):
+                continue
             if action != 'builder' and u['id'] not in empty_silos and not emergency:
                 saving = SILO_COST[reserve] if reserve and not counts[reserve] and action != reserve else 0
                 if action not in ('spyDrone','c_turret_t3_gun','c_antiAirTurretT3', 'builderShip', 'extractorT1') and cash - cost < max(saving, sum(empty_silos.values())):
@@ -1005,6 +1016,11 @@ class Squadron(BaseSquadron):
         )
         garrison = {u['id'] for u in army if crossing and movement[u['id']] in ('LAND', 'OVER_CLIFF')
                     and self.terrain.reachable(point(u))}
+        air_strike = self.air_gap and not self.terrain.hover_near(aim, MINE_RADIUS)
+        if air_strike:
+            # 已经空投至对岸的部队就地作战。留守舰艇不能作为战机护航的领舰。
+            garrison.update(u['id'] for u in army if not u.get('airborne')
+                            and self.terrain.hover_near(point(u), MINE_RADIUS))
         mobile = len(army) - len(garrison)
         # 一名留守士兵与一名新兵不足以延续进攻。跨水留守部队已从 mobile 扣除。
         if self.attack and mobile < (3 if self.center_mine and not crossing else 2):
@@ -1044,7 +1060,7 @@ class Squadron(BaseSquadron):
                 aim = point(home_threat)
         else:
             aim = self.rally
-        ships = [u for u in army if movement[u['id']] == 'WATER']
+        ships = [u for u in army if movement[u['id']] == 'WATER' and u['id'] not in garrison]
         lead = min(ships, key=lambda u: distance(point(u), aim), default=None)
         # 舰艇受海岸阻挡时，解除护航以免战机反复折返。
         if lead and (self.lead_position is None or distance(point(lead), self.lead_position) > 100):
@@ -1053,6 +1069,14 @@ class Squadron(BaseSquadron):
         # 驻防、应急回防和舰队护航先于袭击；每个单位每轮至多一个任务。
         assigned = {uid: self.mine_front if self.attack and self.rich and uid % 2 else self.rally
                     for uid in garrison}
+        if air_strike and self.nearby_now:
+            # 守军就地拦截进入己方水域的敌人，避免攻击机群被远处的零星侦察兵反复牵回。
+            for u in army:
+                if u['id'] in garrison:
+                    threat = min((v for v in self.nearby_now if can_target(u, v)),
+                                 key=lambda v: distance(point(u), point(v)), default=None)
+                    if threat:
+                        assigned[u['id']] = point(threat)
         if ground_push and self.attack and center_owned and not home_threat and not goals and self.targets:
             offshore = min(self.targets, key=lambda q: distance(q, aim))
             for u in army:
@@ -1066,7 +1090,7 @@ class Squadron(BaseSquadron):
             )
             for u in center_guard[:min(3, max(1, len(army) // 4))]:
                 assigned[u['id']] = self.center_mine
-        if self.recall > 0 and self.nearby_now and self.attack:
+        if self.recall > 0 and self.nearby_now and self.attack and (not air_strike or home_threat):
             threat = min(self.nearby_now, key=lambda v: distance(point(v), self.home))
             fighters = sorted((u for u in army if u['id'] not in assigned and can_target(u, threat)),
                               key=lambda u: distance(point(u), self.home))
@@ -1094,6 +1118,8 @@ class Squadron(BaseSquadron):
                            key=lambda q: distance(q, aim), default=aim)
         # 抢矿时连袭击队也只处理前哨和基地附近的威胁，避免可见远端建筑引走主力。
         targets = enemy if self.attack and center_owned else self.nearby_now
+        if air_strike and self.attack and not home_threat:
+            targets = [u for u in targets if distance(point(u), aim) < 650]
         if ground_push:
             targets = [u for u in targets if not u['building'] or self.terrain.reachable(point(u))]
         yield from self.fronts.orders(team, free, targets, self.home, aim, tick, *self.bounds,

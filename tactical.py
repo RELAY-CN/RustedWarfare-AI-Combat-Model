@@ -85,6 +85,12 @@ class Terrain:
 
         self.reached = reached
         self.dx, self.dy = dx, dy
+        # 第四位是悬浮通行性。旧地形只含前三位时，保留原来的陆海判断。
+        hover = (cells & 8) != 0
+        self.hover = None
+        if hover.any():
+            origin = np.unravel_index(np.where(hover, radius, np.inf).argmin(), hover.shape)
+            self.hover = _connected(hover, origin)
         self.mines = {tuple(q) for q in state['resources'] if self.reachable(q)}
         self.fields = points(footprint(land, 5) & (radius > 650) & (xx % 3 == 0) & (yy % 3 == 0))
         buildable = footprint(reached & ((cells & 2) != 0), 5)
@@ -127,6 +133,15 @@ class Terrain:
         # 矿点和建筑中心可能不可通行，检查相邻格能否从基地步行到达。
         i, j = int(pos[0]/self.dx), int(pos[1]/self.dy)
         return self.reached[max(0, j-1):j+2, max(0, i-1):i+2].any()
+
+    def hover_near(self, pos, radius):
+        """检查总部一侧的悬浮单位能否进入目标周边，允许隔岸射击。"""
+        if self.hover is None:
+            return True
+        x, y = pos
+        left, right = max(0, int((x - radius) / self.dx)), int((x + radius) / self.dx)
+        top, bottom = max(0, int((y - radius) / self.dy)), int((y + radius) / self.dy)
+        return bool(self.hover[top:bottom+1, left:right+1].any())
 
 
 class Squadron:
