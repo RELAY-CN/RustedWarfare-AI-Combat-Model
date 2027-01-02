@@ -1,10 +1,12 @@
 # Rusted Warfare 小型战斗策略
 
-`policy.npz` 是在 PC 1.15 遭遇战中采集样本后训练的 CPU 策略。默认挑战难度 3。已在 Fire Bridge 难度 -2 赢下一局，最高难度六种赛制各一局均败。运行前请使用专门的游戏副本，单机开局会替换当前战局。
+在 PC 1.15 上训练与评测 CPU 战斗策略，默认挑战原版最高难度 3。Flex 使用地形、图鉴、可见敌军和本方经济调度生产、进攻、回防和维修。`model/policy.npz` 是随仓库提供的行为克隆基线。单机开局会替换当前战局，请使用专门的游戏副本。
+
+![Tornado eye 实机训练窗口，显示模拟 tick、攻击命令、资金、每秒收入和北京时间](docs/images/flex-tornado.png)
 
 ## 运行
 
-使用 PowerShell 7。在同级 RustedWarfare-For-AI-Agent 仓按 README 构建并启动宿主，使用包含 Framework API `91ffd7f` 的游戏包、Agent `338cc7d` 或兼容版本。旧游戏包中的 SkirmishOptions 限制人数，更新 API 后需重新构建游戏包。单个宿主同时只接受一个控制连接，脚本直接复用 MCP 的 GameConnection。模型进程使用 Python 3.10+ 和 NumPy，实测 Python 3.13.9、NumPy 2.4.6。
+使用 PowerShell 7。在同级 [RustedWarfare-For-AI-Agent](https://github.com/RELAY-CN/RustedWarfare-For-AI-Agent) 仓按 README 构建并启动宿主，使用包含 Framework API `91ffd7f` 的游戏包。生存波次需要支持模型接管后查询 `units` 的宿主，实测 Agent `7e6ae70`。启动前设置 `$env:JDK_JAVA_OPTIONS = '-Drw.fullMap=true'` 可在游戏窗口查看整张地图，模型按席位视野决策。每个宿主使用单独的游戏副本和端口，同时只接受一个控制连接。模型进程使用 Python 3.10+ 和 NumPy，实测 Python 3.13.9、NumPy 2.4.6。
 
 在模型仓打开第二个终端。将宿主生成的令牌复制到剪贴板后执行下列命令，端口与宿主保持一致。
 
@@ -25,7 +27,23 @@ python battle.py --modes 5v5 9v1
 python battle.py --modes 1v1 --map 'Ice Island' --ticks 42000
 ```
 
-`9v1` 表示九名原版电脑对一名模型。`--map` 需要唯一匹配一个遭遇战地图，地图出生点须足够。5v5 各席位共享权重，各自维护基地、矿点、敌方目标和出击时间。`accepted` 是原生命令队列接收数量，建造仍受地形、资金、单位存活等条件限制。`timeout` 表示达到指定观察上限时游戏仍在进行。
+`9v1` 表示九名原版电脑对一名模型。遭遇战地图的出生点须足够。5v5 各席位共享权重，各自维护基地、矿点、敌方目标和出击时间。`accepted` 是原生命令队列接收数量，建造仍受地形、资金、单位存活等条件限制。`timeout` 表示达到指定观察上限时游戏仍在进行。
+
+## Flex 全图评测
+
+从 [Releases](https://github.com/RELAY-CN/RustedWarfare-AI-Combat-Model/releases) 下载同版本的 `.npy` 和 `.json`，都放入 `model/`。标题和 JSON 的 `version` 使用北京时间 `YYYY-MM-DD_HH:MM:SS_训练提交短哈希`，文件名和 Git 标签将冒号换成连字符。JSON 的 `commit` 是训练提交，复测使用的源码版本见对应记录。
+
+```powershell
+# 用发布清单核对同名权重，指定本次要评测的版本
+$manifest = Get-Content -Raw -LiteralPath 'model/2027-01-01_20-54-59_58b948f.json' | ConvertFrom-Json
+$weights = Join-Path 'model' $manifest.filename
+if ((Get-FileHash -LiteralPath $weights -Algorithm SHA256).Hash -ne $manifest.sha256) { throw '权重与清单不符' }
+python battle.py --tactics flex --weights $weights --modes 1v1 --map 'Tornado eye' --ticks 280000
+python battle.py --tactics flex --weights $weights --modes survival --map '[o1]Surrounded' --ticks 180000
+python battle.py --tactics flex --weights $weights --modes skirmish survival challenge campaign --ticks 180000 | Tee-Object -FilePath model/full-eval.jsonl
+```
+
+原版宿主列出 48 张遭遇战、5 张生存、7 张挑战和 10 张战役。`skirmish` 逐图跑 1v1，其他三种模式使用关卡原有席位。`--map` 在所选模式内按地图 ID 子串匹配，省略时遍历该模式。每局标准输出一行 JSON，含 `scenario`、`opponents`、`result`、`tick` 和战术权重的 `sha256`。生存关的 `wave` 是终局或观察上限时引擎显示的波次。普通版和经典版 Surrounded 使用不同的波次规则。
 
 ## 联机
 
@@ -47,9 +65,9 @@ python network.py new.jsonl --output next.npz
 python -m pytest -q
 ```
 
-`--collect` 在实机上执行 `commander.teacher`，每局结束追加一行。训练文件含每局报告和特征、动作标签，训练使用指定文件的全部样本。训练对手为原版 AI，标签来自己方规则教师。推理时神经网络在合法动作中选择生产、建造、升级、侦察、集火或防守，Commander 负责空间选址、编队和命令转换。当前主要使用空军，地面防御、攻坚和长局经济仍较弱。
+`--collect` 在实机上执行 `commander.teacher`，每局结束追加一行。训练文件含每局报告和特征、动作标签，按完整对局划分训练、验证和测试集。训练对手为原版 AI，标签来自己方规则教师。推理时神经网络在合法动作中选择生产、建造、升级、侦察、集火或防守，Commander 负责空间选址、编队和命令转换。当前主要使用空军，地面防御、攻坚和长局经济仍较弱。
 
-网络为 42 → 96 → 64 → 17 的两隐藏层 ReLU 策略，共 11,441 个可训练参数。输入含 6 个角色、19 个状态量及 17 个合法动作位。采用 Adam 和掩码交叉熵，批量 128，随机种子 42。所附 13 局共 10,565 个标签，100 轮训练交叉熵从 0.92471 降至 0.00648，训练动作匹配率 99.79%。当前训练方式为行为克隆，胜负只用于评估。
+行为克隆网络为 42 → 96 → 64 → 17 的两隐藏层 ReLU 策略，共 11,441 个可训练参数。输入含 6 个角色、19 个状态量及 17 个合法动作位。采用 Adam 和掩码交叉熵，批量 128，默认初始权重种子 `2637517675`，对局切分种子 `42`。使用 `--protocol` 可以对固定切分运行五个初始化种子。原始基线的训练集动作匹配率为 99.79%，胜负另看实机结果。
 
 设计参考了 RTS 智能体中的结构化观察、模仿学习和动作约束。相关项目与资料见 [IronZero](https://github.com/zp-home/ironzero)、[RW-Intel](https://github.com/h4ribote/RW-Intel)、[AlphaStar](https://doi.org/10.1038/s41586-019-1724-z) 和 [PySC2](https://github.com/google-deepmind/pysc2)。
 
@@ -78,7 +96,9 @@ python battle.py --weights policy-port.npy --tactics port --modes 1v1 --map 'Nuc
 
 ## 实机战术训练（实验）
 
-`evolve.py` 在专用单机宿主上以难度 3 训练 299 参数双隐层网络。兼容旧版 263 参数权重，续训时新增输入的投影初始为零。输入包括水域占比、陆路可达矿点数、是否有船厂候选位置、资金、矿区发展、当前机群规模和可见威胁，输出控制出击规模、舰队与火炮配比、机场数量、科技时机、矿区升级门槛、护航和轰炸机配比。每代评估 6 组权重，以最高分两组的均值更新下一代。引擎胜局得分优先，次级奖励来自连续可见的敌军掉血、建筑损伤和前线会合。掉血可能来自友军。每代只跑一个赛制，按 `--modes` 顺序轮换。
+`evolve.py` 在专用单机宿主上以难度 3 训练策略。`--tactics flex` 创建 40 → 128 → 64 → 32 → 14 的 16,046 参数网络，也可用 `--resume` 续训 3,158 参数旧版。默认 `main` 和 `port` 使用 299 参数网络，兼容 263 参数权重。输入包括地形、资金、矿区发展、兵力和可见威胁，Flex 的输出调节出击规模、驻防、工厂数量、科技、升级、护航、轰炸、经济和齐射等决策。`--tune` 只扰动指定输出的偏置，省略时扰动所有层。
+
+每代在同一张图评估 6 组权重，首局保留当前中心作对照，最高分两组的均值作为下一代中心。遭遇战、战役和挑战优先按引擎胜负选优，次级奖励来自连续可见的敌军掉血、建筑损伤和前线会合。掉血可能来自友军。生存关优先按波次选优，同波再比较存活时间。每代按 `--modes` 或重复的 `--map` 轮换，脚本关卡训练需明确指定地图。
 
 `tactical.py` 每 360 tick 调度编队。基地 600 范围内有至少八个可达矿点时，集结至网络指定规模，部署后 32400 tick 放宽门槛。跨海时只计能抵达目标的兵力，放宽后仍需至少三支单位且达到目标的四分之一。本岛坦克和火炮留守正面与矿区，已空投到对岸的坦克参战。富矿图前出兵力跌破目标四分之一时回撤补充，14400 tick 后放宽门槛。其他地图轻兵速攻至 6300 tick，第 14400 tick 起有可用兵力即出击。
 
@@ -94,6 +114,8 @@ python battle.py --weights policy-port.npy --tactics port --modes 1v1 --map 'Nuc
 python evolve.py runs/first --map 'Nuclear war' --generations 3
 python evolve.py runs/second --resume runs/first/elite-0.npy --seed 103 --modes 1v1 2v2 3v3 4v4 5v5 9v1
 python battle.py --weights runs/first/elite-0.npy --modes 1v1 --map 'Nuclear war' --ticks 180000
+python evolve.py runs/coast --tactics flex --resume $weights --map 'Tornado eye' --map 'Nuclear war' --generations 2 --ticks 275000
+python evolve.py runs/hold --tactics flex --resume $weights --modes survival --map 'Single Passage' --map 'Cornered Stronghold' --generations 2 --tune guard defense economy
 ```
 
-每次使用新目录。`games.jsonl` 逐局记录实际难度、席位、指令和终局，`代号-序号.npy` 对应参赛权重，`elite-代号.npy` 为更新结果。遇到胜局时训练提前退出，使用该行 `policy` 所指的文件独立复测。联机沿用 `battle.py --live --weights <文件.npy>`。模型文件是候选参数，胜负以独立实机结果为准。
+每次使用新目录，示例中的 `runs/coast` 落在 `model/runs/coast/`。`run.json` 记录北京时间、训练提交、种子、父权重摘要和参数。`games.jsonl` 逐局记录实际难度、席位、指令和终局。`代号-序号.npy` 是实际参赛权重，`elite-代号.npy` 是两份权重的均值。训练跑完指定代数，独立复测时按胜局的 `policy` 选择候选文件，使用同一 `--tactics`。联机可用 `python battle.py --live --tactics flex --weights $weights`。
