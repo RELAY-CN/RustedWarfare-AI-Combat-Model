@@ -53,6 +53,29 @@ def test_survival_protects_headquarters_instead_of_leaving_for_a_remote_mine():
         assert {(2100, 1430)} == {(o['x'], o['y']) for o in orders if o['kind'] == 'attack'}
 
 
+def test_mobile_builder_opens_a_factory_before_returning_to_combat():
+    state = dict(tick=0, width=2200, height=2200, resources=[],
+                 terrain=dict(rows=110, cols=110, cells='3' * 12100))
+    spider = unit(1, 'experimentalSpider', x=900, y=900, options={'landFactory': 700, 'repairbay': 1500})
+    enemy = unit(9, 'heavyTank', x=1220, y=900, side='enemy')
+    player = dict(team=0, credits=75000, units=[spider, enemy])
+    roster = {'experimentalSpider': dict(builder=True, factory=True, movement='OVER_CLIFF')}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        order, = squad.orders(state, player, None)
+        assert ('build', 'landFactory', 1) == (order['kind'], order['type'], order['unit'])
+        spider['busy'] = True
+        state['tick'] += 360
+        assert [] == squad.orders(state, player, None)
+        spider['busy'] = False
+        player['units'].append(unit(2, 'landFactory', x=order['x'], y=order['y'], building=True,
+                                    combat=False, options={'builder': 500}))
+        state['tick'] += 1800
+        orders = {o['unit']: o for o in squad.orders(state, player, None)}
+        assert 'builder' == orders[2]['type']
+        assert ('attack', 1220, 900) == (orders[1]['kind'], orders[1]['x'], orders[1]['y'])
+
+
 def test_training_revision_names_only_clean_source_in_china_time(tmp_path, monkeypatch):
     from datetime import datetime, timedelta
     import subprocess

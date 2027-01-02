@@ -498,7 +498,7 @@ class Squadron(BaseSquadron):
             if u.get('busy') or u.get('queued') or not u.get('options'):
                 continue
             role = u['type']
-            air_site = None
+            air_site = cover_site = None
             coast = coasts.get(u['id'], frozenset())
             if role=='combatEngineer' and u['id'] in self.outpost:
                 center=self.outpost[u['id']]
@@ -538,7 +538,11 @@ class Squadron(BaseSquadron):
                 orders.append(dict(team=player['team'],unit=u['id'],kind='build',type=action,x=site[0],y=site[1]))
                 cash-=cost
                 continue
-            if role == 'builderShip':
+            if (u['combat'] and 'landFactory' in u['options'] and not counts['commandCenter']
+                    and not counts['landFactory'] and not counts['builder']):
+                # 仅有可建造的战斗单位开局时，先建立能接替它派出工程车的产线。
+                action = 'landFactory'
+            elif role == 'builderShip':
                 coastal = coast & sea_jobs
                 if (counts['airFactory'] < air_limit and cash >= 2500 and 'airFactory' in u['options']
                         and not reserve and not empty_silos):
@@ -566,7 +570,7 @@ class Squadron(BaseSquadron):
                            and not any(counts[k] for k in FACTORIES)
                            and factory in u['options']
                            and (factory != 'seaFactory' or tick >= self.next_dock and self.dock_attempt < 30))
-                cover = cover_site = None
+                cover = None
                 if footholds and not emergency and not reserve:
                     # 多矿扩张先覆盖争夺点，避免每处安全后矿都抢占升级和增援资金。
                     exposed = [q for q in footholds if not grow or q == self.center_mine
@@ -790,7 +794,7 @@ class Squadron(BaseSquadron):
                 if action not in ('spyDrone','c_turret_t3_gun','c_antiAirTurretT3', 'builderShip', 'extractorT1') and cash - cost < max(saving, sum(empty_silos.values())):
                     continue
             order = dict(team=player['team'], unit=u['id'], kind='produce', type=action)
-            if role in ('builder', 'builderShip'):
+            if role in ('builder', 'builderShip') or action == 'landFactory':
                 if action == 'extractorT1':
                     if role == 'builderShip':
                         site = min(coastal, key=lambda q: (distance(q, point(u)) + .4*distance(q, self.home), q))
@@ -956,11 +960,24 @@ class Squadron(BaseSquadron):
     def maneuver(self, team, own, enemy, wave, tick, *, fortified=False):
         army = []
         movement = {}
+        repair = min((point(u) for u in own if u['type'] == 'repairbay' and u['progress'] >= 1
+                      and distance(point(u), self.home) < BASE_RADIUS),
+                     key=lambda pos: distance(pos, self.home), default=None)
         for u in own:
             row = self.roster.get(u['type'], {})
-            if not u['combat'] or row.get('builder') or u['type'] in ('spyDrone', 'dropship'):
+            if not u['combat'] or u.get('progress', 1) < 1 or u['type'] in ('spyDrone', 'dropship'):
                 continue
+            if row.get('builder'):
+                # 前哨工程师和在建单位保留施工命令，空闲的武装工程单位可以参加战斗。
+                if u['id'] in self.outpost or u['id'] in self.pending and u.get('busy'):
+                    continue
+                self.pending.pop(u['id'], None)
             movement[u['id']] = row.get('movement')
+            # 空投到对岸的步兵和舰艇不能走回陆地维修站。
+            if (repair and row.get('movement') != 'WATER' and
+                    (row.get('movement') not in ('LAND', 'OVER_CLIFF') or not self.terrain
+                     or self.terrain.reachable(point(u)))):
+                u = dict(u, repair_site=repair)
             # 原版帧快照只含当前护盾量，图鉴提供是否有回充能力。
             if 'shield_regen' in row:
                 u = dict(u, shield_regen=row['shield_regen'])
@@ -1079,8 +1096,8 @@ class Squadron(BaseSquadron):
         targets = enemy if self.attack and center_owned else self.nearby_now
         if ground_push:
             targets = [u for u in targets if not u['building'] or self.terrain.reachable(point(u))]
-        yield from self.fronts.orders(team, free, targets,
-                                      self.home, aim, tick, *self.bounds, raid_aim=raid_aim, attack=self.attack)
+        yield from self.fronts.orders(team, free, targets, self.home, aim, tick, *self.bounds,
+                                      raid_aim=raid_aim, attack=self.attack)
         self.front.update(branch for branch, positions in at_front.items() if positions)
         # 只有同一艘前出舰艇附近同时有陆军和空军才计为协同。
         if any(all(any(distance(ship, pos) <= 360 for pos in at_front[branch])

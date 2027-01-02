@@ -151,6 +151,22 @@ def test_low_shield_retreats_recovers_and_dead_state_is_removed():
         assert "attack" == third[0]["kind"]
 
 
+def test_damaged_units_return_only_while_recovery_is_possible():
+    army = [unit(1, hp=24), unit(2, hp=25, hp_regen=.1)]
+    with Fronts() as fronts:
+        def commands(tick, repair=None):
+            units = [dict(u, repair_site=repair) for u in army]
+            orders = fronts.orders(0, units, [], (50, 50), (900, 900), tick, 1000, 1000)
+            return [(o['kind'], o['x'], o['y']) for o in sorted(orders, key=lambda o: o['unit'])]
+
+        assert [('attack', 900, 900), ('move', 50, 50)] == commands(0)
+        assert [('move', 120, 150)] * 2 == commands(360, (120, 150))
+        army[0]['hp'] = 45
+        army[1]['hp'] = 70
+        assert [('move', 120, 150), ('attack', 900, 900)] == commands(720, (120, 150))
+        assert [('attack', 900, 900)] * 2 == commands(1080)
+
+
 def test_coordinates_stay_inside_map_and_orders_are_not_duplicated():
     army = [unit(i, x=100, y=100, speed=5 + i) for i in range(1, 7)]
     enemy = [{"id": 90, "type": "extractorT1", "x": 2000, "y": 2000, "hp": 300, "building": True}]

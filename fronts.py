@@ -9,8 +9,8 @@ from roster import can_target
 
 __all__ = ["Fronts", "movement_order"]
 
-LOW_SHIELD = 0.3
-RECOVER_SHIELD = 0.6
+RETREAT_RATIO = 0.3
+RECOVER_RATIO = 0.6
 RAID_MIN_ARMY = 6
 RAID_MIN_UNITS = 2
 RAID_SHARE = 4
@@ -268,35 +268,27 @@ def _engage(unit, target, width, height):
 
 
 def _next_retreat(unit, entry):
-    if not _regenerable_shield(unit):
-        entry["retreating"] = False
-        return False
-    ratio = _shield_ratio(unit)
-    if entry["retreating"]:
-        if ratio >= RECOVER_SHIELD:
-            entry["retreating"] = False
-    elif ratio <= LOW_SHIELD:
-        entry["retreating"] = True
+    ratio = _shield_ratio(unit) if _regenerable_shield(unit) else 1.0
+    # 维修站被毁时，无法自愈的残血单位应重新参战，不在基地无限等待。
+    maximum = _number(unit.get('max_hp'))
+    if maximum > 0 and (unit.get('repair_site') or _number(unit.get('hp_regen')) > 0):
+        ratio = min(ratio, _number(unit.get('hp'), maximum) / maximum)
+    entry['retreating'] = ratio < RECOVER_RATIO if entry['retreating'] else ratio <= RETREAT_RATIO
     return entry["retreating"]
 
 
 def _plan_front(units, snapshot, raid_aim):
     team = snapshot["team"]
     enemy = snapshot["enemy"]
-    home = snapshot["home"]
     aim = snapshot["aim"]
     width = snapshot["width"]
     height = snapshot["height"]
-    retreating = snapshot["retreating"]
     focus = _focus_target(units, enemy)
     wing = snapshot['wing']
     orders = []
     for unit in units:
         uid = unit.get("id")
         if uid is None:
-            continue
-        if retreating.get(uid):
-            orders.append(movement_order(team, uid, "move", home, width, height))
             continue
         target = focus if focus is not None and can_target(unit, focus) else _nearest_target(unit, enemy)
         if target is None:
@@ -318,18 +310,13 @@ def _plan_raid(squad, snapshot, raid_aim):
         return []
     team = snapshot["team"]
     enemy = snapshot["enemy"]
-    home = snapshot["home"]
     aim = snapshot["aim"]
     width = snapshot["width"]
     height = snapshot["height"]
-    retreating = snapshot["retreating"]
     orders = []
     for unit in squad:
         uid = unit.get("id")
         if uid is None:
-            continue
-        if retreating.get(uid):
-            orders.append(movement_order(team, uid, "move", home, width, height))
             continue
         # 每个单位只追自己 can_target 能打的目标，避免集体追不可攻击对象。
         target = _raid_target((unit,), enemy, aim, raid_aim)
@@ -375,34 +362,37 @@ class Fronts:
         aim = _point(aim)
         if raid_aim is not None:
             raid_aim = _point(raid_aim)
-        front, squad = _split(army, enemy) if attack else (army, [])
-        raiders = {unit['id'] for unit in squad}
-        retreating = {}
+        active = []
+        recovery = {}
         for unit in army:
             uid = unit["id"]
             entry = self._state.setdefault(
                 (team, uid),
                 {"retreating": False, "last": None, "last_tick": None, "retries": 0},
             )
-            retreating[uid] = _next_retreat(unit, entry)
+            if _next_retreat(unit, entry):
+                recovery[uid] = unit.get('repair_site') or home
+            else:
+                active.append(unit)
+        # 先扣除撤退中的兵力，再按剩余兵力分队和计算集火点。
+        front, squad = _split(active, enemy) if attack else (active, [])
+        raiders = {unit['id'] for unit in squad}
         snapshot = {
             # 领机被选为袭击队员后，正面护航仍须看到它，不能掉头追后排。
-            'wing': tuple(_point(u) for u in army if u.get('airborne') and not retreating[u['id']]
-                          and can_target(u, {})),
+            'wing': tuple(_point(u) for u in active if u.get('airborne') and can_target(u, {})),
             "team": team,
             "enemy": enemy,
-            "home": home,
             "aim": aim,
             "tick": tick,
             "width": width,
             "height": height,
-            "retreating": retreating,
         }
         futures = [
             self._pool.submit(_plan_front, front, snapshot, raid_aim),
             self._pool.submit(_plan_raid, squad, snapshot, raid_aim),
         ]
         raw = [order for future in futures for order in future.result()]
+        raw.extend(movement_order(team, uid, 'move', site, width, height) for uid, site in recovery.items())
         orders = []
         seen = set()
         for order in raw:
@@ -411,7 +401,6 @@ class Fronts:
                 continue
             seen.add(uid)
             entry = self._state[(team, uid)]
-            entry["retreating"] = retreating[uid]
             signature = (order["kind"], order["x"], order["y"])
             if entry["last"] == signature:
                 # 短时间内限次，长期受阻或丢单的单位仍有机会恢复行动。
@@ -424,7 +413,7 @@ class Fronts:
                 entry["last"] = signature
                 entry["last_tick"] = tick
                 entry["retries"] = 0
-            if retreating[uid]:
+            if uid in recovery:
                 self.issued['recover'] += 1
             elif order['kind'] == 'move':
                 self.issued['kite'] += 1
