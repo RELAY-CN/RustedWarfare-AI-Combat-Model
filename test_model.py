@@ -88,6 +88,56 @@ def test_seats(mode):
     asyncio.run(play(Arena(), mode, SCENARIOS[mode], args, teacher))
 
 
+def test_scripted_maps_use_native_seats_and_record_the_survival_wave(monkeypatch, capsys):
+    import battle
+    from evolve import score
+
+    maps = [dict(mode='challenge', id='CHALLENGE:maps/challenge/Tower.tmx'),
+            dict(mode='survival', id='CHALLENGE:maps/survival/Tower.tmx'),
+            dict(mode='survival', id='CHALLENGE:maps/survival/Tower_(Classic).tmx'),
+            dict(mode='campaign', id='CAMPAIGN:maps/normal/Mission.tmx'),
+            dict(mode='skirmish', id='SKIRMISH:maps/skirmish/Tower.tmx')]
+    started = []
+
+    class Arena:
+        async def call(self, method, **params):
+            if method == 'maps':
+                return maps
+            if method == 'start':
+                started.append(params['scenario_id'])
+                self.skirmish = started[-1].startswith('SKIRMISH:')
+                expected = {'ai_count': 1, 'allied_ai_count': 0} if self.skirmish else {}
+                assert dict(scenario_id=started[-1], difficulty=3, **expected) == params
+                return
+            if method == 'units':
+                assert '/survival/' in started[-1]
+                assert dict(scope='own', offset=0, limit=1) == params
+                return dict(tick=120, wave=7)
+            assert 'map-model-act' == method
+            players = [dict(team=0, credits=400, units=[])]
+            if not self.skirmish:
+                players.append(dict(team=3, credits=0, units=[]))
+            return dict(tick=params['ticks'], players=players, outcome='playing', resources=[],
+                        width=1000, height=1000, accepted=0, opponents={1: 3})
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(battle, 'GameConnection', Arena)
+    args = SimpleNamespace(live=False, collect=None, ticks=120, difficulty=3, weights=WEIGHTS,
+                           map=None, verbose=False, modes=['challenge', 'survival', 'campaign', 'skirmish'])
+    asyncio.run(battle.main(args))
+    reports = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [m['id'] for m in maps] == started == [r['scenario'] for r in reports]
+    assert [None, 7, 7, None, None] == [r.get('wave') for r in reports]
+    assert '1v1' == reports[-1]['mode']
+    assert score(reports[1]) > score(dict(reports[1], wave=6, tick=100000))
+    assert score(reports[1]) > score(dict(reports[1], tick=110))
+    with pytest.raises(ValueError, match='唯一匹配'):
+        asyncio.run(play(Arena(), 'survival', 'Tower', args, teacher))
+    assert 5 == len(started)
+
+
 def test_live_never_steps(monkeypatch):
     class Live:
         tick = 5000

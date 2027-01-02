@@ -9,7 +9,7 @@ import subprocess
 
 import numpy as np
 
-from battle import GameConnection, play, SCENARIOS
+from battle import GameConnection, play, SCENARIOS, SCRIPTED_MODES
 from network import DEFAULT_SEED, model_path, weight_path
 import tactical
 import tactical_flex
@@ -62,6 +62,9 @@ def perturb(center, shapes, rng, generation, tune):
 
 
 def score(report):
+    if 'wave' in report:
+        # 生存关没有可摧毁的敌方基地。同波次再按存活时间排序，尾数始终小于一波。
+        return report['wave'] + report['tick'] / (report['tick'] + 600)
     # 以引擎胜负为第一目标，次级奖励偏向摧毁敌方产能。
     pressure = .15 * report['damage'] + 6 * report['building_damage']
     pressure += 30 * min(10, report.get('joint_steps', 0))
@@ -122,10 +125,12 @@ if __name__ == '__main__':
     parser.add_argument('--ticks', type=int, default=180000)
     parser.add_argument('--resume', type=weight_path)
     parser.add_argument('--map', action='append')
-    parser.add_argument('--modes', nargs='+', choices=SCENARIOS, default=['1v1'])
+    parser.add_argument('--modes', nargs='+', choices=(*SCENARIOS, *SCRIPTED_MODES), default=['1v1'])
     args = parser.parse_args()
     if args.tune and args.tactics != 'flex':
         parser.error('--tune 只用于 flex 网络')
+    if not args.map and any(mode in SCRIPTED_MODES for mode in args.modes):
+        parser.error('生存、挑战和战役训练需用 --map 指定地图，可多次指定以逐代轮换')
     if min(args.ticks, args.generations) <= 0 or args.map and len(args.modes) != 1:
         parser.error('代数和 tick 必须为正，指定地图时请选择单一赛制')
     asyncio.run(train(args))

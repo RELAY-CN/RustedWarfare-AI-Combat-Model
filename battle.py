@@ -17,6 +17,7 @@ from roster import load_roster
 
 SCENARIOS = {'1v1': 'Fire Bridge', '2v2': 'Desert (4p)', '3v3': 'Crossing (6p)',
              '4v4': 'Interlocked (8p)', '5v5': 'Crossing Large (10p)', '9v1': 'Wetlands (10p)'}
+SCRIPTED_MODES = ('survival', 'challenge', 'campaign')
 
 
 def _mine_claims(players, commanders):
@@ -41,7 +42,14 @@ def _mine_claims(players, commanders):
     return built, claimed
 
 
-async def play(host, mode, name, args, policy):
+def map_ids(maps, mode):
+    """按宿主模式取出地图，生存与挑战共用 CHALLENGE 前缀。"""
+    if mode in SCENARIOS:
+        return [m['id'] for m in maps if m['id'].startswith('SKIRMISH:')]
+    return [m['id'] for m in maps if m['mode'] == mode]
+
+
+async def play(host, mode, name, args, policy, *, maps=None):
     tactical = not args.collect and args.weights.suffix == '.npy'
     tactics = getattr(args, 'tactics', 'main')
     if tactics != 'main' and not tactical:
@@ -57,28 +65,35 @@ async def play(host, mode, name, args, policy):
         model.decode(policy)
     else:
         model = None
-    with Fronts() if tactics != 'main' else nullcontext() as fronts:
-        return await _match(host, mode, name, args, policy, model, fronts)
-
-
-async def _match(host, mode, name, args, policy, model, fronts):
-    if args.live:
-        await host.call('joinLive')
-        scenario = 'live'
-    else:
-        matches = [m['id'] for m in await host.call('maps')
-                   if m['id'].startswith('SKIRMISH:') and name in m['id']]
+    scenario = 'live'
+    if not args.live:
+        if maps is None:
+            maps = await host.call('maps')
+        matches = [key for key in map_ids(maps, mode) if name in key]
         if len(matches) != 1:
             raise ValueError(f'地图名需要唯一匹配，当前候选为 {matches}')
         scenario = matches[0]
+    with Fronts() if tactics != 'main' else nullcontext() as fronts:
+        return await _match(host, mode, scenario, args, policy, model, fronts)
+
+
+async def _match(host, mode, scenario, args, policy, model, fronts):
+    if args.live:
+        await host.call('joinLive')
+    elif mode in SCRIPTED_MODES:
+        # 脚本决定盟友、敌军和空席，不能套用遭遇战的预设人数。
+        await host.call('start', scenario_id=scenario, difficulty=args.difficulty)
+    else:
         enemies, seats = map(int, mode.split('v'))
         await host.call('start', scenario_id=scenario, difficulty=args.difficulty,
                         ai_count=enemies + seats - 1, allied_ai_count=seats - 1)
     tactical = model is not None
     state = await host.call('map-model-act', orders=[], ticks=0, terrain=tactical)
-    if not args.live and (len(state['players']) != seats
-                          or list(state['opponents'].values()) != [args.difficulty] * enemies):
-        raise RuntimeError('实机人数或难度不符')
+    if not args.live:
+        if mode in SCENARIOS and (len(state['players']) != seats or len(state['opponents']) != enemies):
+            raise RuntimeError('实机人数不符')
+        if any(level != args.difficulty for level in state['opponents'].values()):
+            raise RuntimeError('实机难度不符')
     if tactical:
         import numpy as np
         options = {}
@@ -150,6 +165,11 @@ async def _match(host, mode, name, args, policy, model, fronts):
                   policy='teacher' if args.collect else args.weights.name, issued=issued,
                   accepted=accepted, peak_army=peak, decisions=choices,
                   mean_us=round(elapsed*1e6/max(1,sum(choices.values())),2))
+    if mode == 'survival':
+        snapshot = await host.call('units', scope='own', offset=0, limit=1)
+        if snapshot['tick'] != state['tick'] or 'wave' not in snapshot:
+            raise RuntimeError('生存波次与终局帧不符')
+        report['wave'] = snapshot['wave']
     if tactical:
         report.pop('mean_us')
         if fronts is not None:
@@ -183,8 +203,15 @@ async def main(args):
         if args.live:
             await play(host, 'live', None, args, policy)
         else:
+            maps = await host.call('maps')
             for mode in args.modes:
-                await play(host, mode, args.map or SCENARIOS[mode], args, policy)
+                name = args.map or SCENARIOS.get(mode)
+                mode = '1v1' if mode == 'skirmish' else mode
+                names = [name] if name else map_ids(maps, mode)
+                if not names:
+                    raise ValueError(f'宿主没有 {mode} 地图')
+                for name in names:
+                    await play(host, mode, name, args, policy, maps=maps)
     finally:
         await host.close()
 
@@ -195,7 +222,8 @@ if __name__ == '__main__':
     operation.add_argument('--collect', type=Path)
     operation.add_argument('--live', action='store_true')
     parser.add_argument('--weights', type=weight_path, default=DEFAULT_WEIGHTS)
-    parser.add_argument('--modes', nargs='+', choices=SCENARIOS, default=list(SCENARIOS))
+    parser.add_argument('--modes', nargs='+', choices=(*SCENARIOS, 'skirmish', *SCRIPTED_MODES),
+                        default=list(SCENARIOS), help='指定赛制，或按模式遍历全部地图（skirmish 使用 1v1）')
     parser.add_argument('--difficulty', type=int, choices=range(-2, 4), default=3)
     parser.add_argument('--map')
     parser.add_argument('--ticks', type=int, default=90000)
