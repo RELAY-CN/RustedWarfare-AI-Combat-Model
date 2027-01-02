@@ -411,9 +411,10 @@ class Squadron(BaseSquadron):
         if special and counts['builder'] and tick >= self.next_silo:
             if not counts['antiNukeLauncherC'] and (threatened or counts['nukeLauncherC'] and advanced >= 10 and cash>18000):
                 reserve = 'antiNukeLauncherC'
-            elif (not self.rich and not counts['nukeLauncherC'] and income >= 300 * economy
-                  and tick >= 24000 and counts['airFactory']):
-                # 岛上持续生产会把余额压在报价以下，先给首座核井留款。
+            elif (not counts['nukeLauncherC'] and counts['airFactory'] and (
+                    self.ports and advanced >= 8 and tick > 41000 or
+                    not self.rich and income >= 300 * economy and tick >= 24000)):
+                # 双港和海岛的持续造舰会让余额长期低于首座核井报价。
                 reserve = 'nukeLauncherC'
             elif advanced>=8 and tick>41000 and counts['nukeLauncherC']<silo_limit and cash>46000 * economy:
                 reserve = 'nukeLauncherC'
@@ -509,13 +510,15 @@ class Squadron(BaseSquadron):
                 center=self.outpost[u['id']]
                 spots=[q for q in self.resources if distance(q,center)<300 and tick>=self.tried.get(q,0)
                        and all(distance(b,q)>28 for b in occupied) and all(distance(point(e),q)>260 for e in enemy)]
-                guards=[r for q,r in occupied.items() if distance(q,center)<380]
+                guards = [r for q, r in occupied.items() if q not in hostile and distance(q, center) < 380]
                 localguns=sum(r.startswith('c_turret') for r in guards)
                 localaa=sum(r.startswith('c_antiAir') for r in guards)
                 localeco=sum(r.startswith('extractor') for r in guards)
                 action='extractorT1'
-                if not localguns and (localeco or tick>18000):action='c_turret_t2_gun'
-                elif not localaa and localeco>=3:action='c_antiAirTurret'
+                if not localaa and localeco and (localguns or any(
+                        v.get('airborne') and distance(point(v), center) < 550 for v in enemy)):
+                    action = 'c_antiAirTurret'
+                elif not localguns and (localeco or tick>18000):action='c_turret_t2_gun'
                 elif localguns<2 and localeco>=4:action='c_turret_t2_gun'
                 elif localaa<2 and localeco>=6:action='c_antiAirTurret'
                 elif localeco>=6 and 'repairbay' not in guards:action='repairbay'
@@ -606,6 +609,7 @@ class Squadron(BaseSquadron):
                 elif rush_eng and tick < 10200:
                     continue
                 elif (expand_ready and (self.rich or self.island or crossing or water_heavy)
+                      and (not self.ports or counts['nukeLauncherC'] or tick < self.next_silo or emergency)
                       and tick >= self.next_dock and self.dock_attempt < 30
                       and tick >= 9000 + 600 * tech and cash > 1800 and (not self.rich or advanced >= 8)
                       and counts['seaFactory'] < (2 if advanced >= 8 else 1) and 'seaFactory' in u['options']):
@@ -719,7 +723,9 @@ class Squadron(BaseSquadron):
                     action = 'c_artillery'
                 else:
                     action = 'c_tank'
-            elif role == 'landFactory' and (mines > 7 or tick > 11000):
+            elif role == 'landFactory' and rush_eng and emergency:
+                action = None
+            elif role == 'landFactory' and (rush_eng or mines > 7 or tick > 11000):
                 if self.ports and len(engineers)<2*len(self.ports) and (tick<28000 or cash>18000):
                     action='upgrade:110' if 'upgrade:110' in u['options'] else 'combatEngineer'
                 elif boom:

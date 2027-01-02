@@ -538,6 +538,71 @@ def test_first_heavy_ship_gets_a_budget_before_coastal_upgrades(credits, queued,
     assert expected == [o['type'] for o in orders if o['kind'] == 'produce']
 
 
+def test_early_outpost_production_keeps_funds_for_the_first_engineer():
+    state = dict(width=2000, height=2000, tick=3060, resources=[])
+    hq = unit(1, 'commandCenter', building=True, combat=False)
+    factory = unit(2, 'landFactory', building=True, combat=False, options={'scout': 700})
+    roster = {'landFactory': dict(factory=True), 'scout': dict(movement='HOVER', speed=1, max_hp=350,
+              targets={'ground': True}, weapons=[dict(can_attack=True, damage=17, delay_ticks=50)])}
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster=roster, fronts=fronts)
+        squad.deploy(state, [hq])
+        squad.ports = [(1800, 200), (200, 1800)]
+        squad.rich = True
+        player = dict(team=0, units=[hq, factory], credits=789)
+        assert [] == squad.orders(state, player, None)
+        for action, cost in [('upgrade:110', 2000), ('combatEngineer', 3500)]:
+            factory['options'] = {action: cost, 'scout': 700}
+            order, = squad.orders(state, player | dict(credits=cost), None)
+            assert action == order['type']
+        player['units'].append(unit(3, 'heavyTank', side='enemy', x=190))
+        assert ['scout'] == [o['type'] for o in squad.orders(state, player, None)]
+
+
+def test_rich_outposts_keep_the_first_silo_budget_until_the_main_base_is_threatened():
+    state = dict(width=2000, height=2000, tick=45000, resources=[],
+                 terrain=dict(rows=100, cols=100, cells='b' * 10000))
+    hq = unit(1, 'commandCenter', x=270, y=350, combat=False, building=True)
+    worker = unit(2, 'builder', x=370, y=300, combat=False, options={'c_turret_t1': 500})
+    shipyard = unit(3, 'seaFactory', x=650, y=550, combat=False, building=True,
+                    options={'heavyBattleship': 6000})
+    units = [hq, worker, shipyard, unit(4, 'airFactory', combat=False, building=True)]
+    units.extend(unit(10+i, 'extractorT3', x=300+i*40, y=110, combat=False, building=True) for i in range(9))
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        squad.deploy(state, units)
+        squad.ports = [(1800, 200), (200, 1800)]
+        squad.rich = True
+        squad.mine_front = (550, 110)
+        player = dict(team=0, credits=12000, income=380, units=units)
+        assert [] == squad.orders(state, player, None)
+        worker['options']['nukeLauncherC'] = 45000
+        order, = squad.orders(state, player | dict(credits=45000), None)
+        assert 'nukeLauncherC' == order['type']
+        del worker['options']['nukeLauncherC']
+        units.append(unit(5, 'heavyTank', side='enemy', x=270, y=470))
+        assert 'heavyBattleship' in [o.get('type') for o in squad.orders(state, player, None)]
+
+
+def test_exposed_engineer_defends_the_first_mine_and_ignores_enemy_cover():
+    state = dict(width=2000, height=2000, tick=14760, resources=[[1570, 190], [1450, 150]],
+                 terrain=dict(rows=100, cols=100, cells='b' * 10000))
+    engineer = unit(1, 'combatEngineer', x=1500, y=250,
+                    options={'extractorT1': 700, 'c_antiAirTurret': 600, 'c_turret_t2_gun': 1500})
+    hq = unit(2, 'commandCenter', x=170, y=350, combat=False, building=True)
+    units = [engineer, hq, unit(3, 'extractorT1', x=1450, y=150, building=True, combat=False),
+             unit(4, 'c_turret_t2_gun', x=1510, y=310, building=True, combat=False),
+             unit(5, 'c_antiAirTurret', x=1750, y=170, building=True, combat=False, side='enemy'),
+             unit(6, 'c_helicopter', x=1760, y=260, side='enemy', airborne=True)]
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={'combatEngineer': dict(builder=True)}, fronts=fronts)
+        squad.deploy(state, [hq])
+        squad.ports = [(1570, 150)]
+        order, = squad.orders(state, dict(team=0, units=units, credits=1600), None)
+        assert 'c_antiAirTurret' == order['type']
+        assert np.hypot(order['x']-1450, order['y']-150) <= 250
+
+
 def test_single_full_silo_fires_at_scouted_production_instead_of_the_owned_midfield():
     with Fronts() as fronts:
         squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
