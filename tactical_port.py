@@ -15,6 +15,7 @@ FACTORIES = ('landFactory', 'airFactory', 'seaFactory', 'mechFactory')
 MINE_RADIUS = 360  # 前线据点的支援半径，也用于识别相邻的中场矿。
 BUILD_RADIUS = 1150
 REPAIR_RANGE = 230
+BASE_RADIUS = 530  # 生存模式只为主基地附近的矿井和防线安排升级。
 FLAGSHIP_COST = 6000  # 原版船厂在余额不足时隐藏重型战舰报价。
 
 
@@ -69,6 +70,13 @@ class Squadron(BaseSquadron):
         length = max(1, distance(self.stage, self.home))
         self.forward = ((self.stage[0]-x)/length, (self.stage[1]-y)/length)
         self.reserved = {}
+        if state.get('mode') == 'survival':
+            # 生存关保护总部，收紧防线以覆盖从侧后方刷出的波次，近矿优先。
+            self.stage = self.rally = (x + min(70, length)*self.forward[0], y + min(70, length)*self.forward[1])
+            resources = self.terrain.mines if self.terrain else self.resources
+            self.mine_sites = sorted((q for q in resources if distance(self.home, q) < BASE_RADIUS),
+                                     key=lambda q: (distance(self.home, q), q))
+            return
         if self.terrain and len(self.terrain.sites) >= 100:
             rear = (q for q in self.terrain.sites if self.depth(q) < 80 and 100 <= distance(q, self.home) < 370
                     and all(distance(q, p) > 80 for p in state['resources']))
@@ -227,6 +235,89 @@ class Squadron(BaseSquadron):
                         return action, site
         return None, None
 
+    def _fortify(self, state, player, own, guard, defense, economy):
+        """波次间补齐本部火力与维修，用近矿收入逐层升级防线。"""
+        tick = state['tick']
+        team = player['team']
+        # 场景赠送的远方哨所不能充当总部防线。仍允许空闲的远端工人回援。
+        local = [u for u in own if distance(point(u), self.home) < BASE_RADIUS]
+        counts = Counter(u['type'] for u in local)
+        occupied, cash = self._construction(state, player, own, counts)
+        threats = [u for u in self.nearby_now if distance(point(u), self.home) < BASE_RADIUS]
+        defenders = [u for u in own if u['combat'] and u['progress'] >= 1
+                     and not self.roster.get(u['type'], {}).get('builder')]
+        orders = []
+        if defenders and tick - self.last >= 180:
+            self.last = tick
+            orders = self.fronts.orders(team, defenders, threats, self.home, self.stage, tick, *self.bounds, attack=False)
+
+        site = next((q for q in self.mine_sites if tick >= self.tried.get(q, 0)
+                     and all(distance(q, p) > 28 for p in occupied)
+                     and all(distance(q, point(u)) > (u.get('range') or 0) + 50 for u in threats)), None)
+        mines = sum(n for role, n in counts.items() if role.startswith('extractor'))
+        towers = sum(n for role, n in counts.items() if role.startswith('c_turret'))
+        flak = sum(n for role, n in counts.items() if role.startswith('c_antiAir'))
+        heavy = counts['c_turret_t2_gun'] + counts['c_turret_t3_gun']
+        first_line = max(3, min(7, round(guard / 2 + defense)))
+        expansion = max(2, round(3 * economy))
+        # 同一时间只给最急需的可用产线拨款。工人赶路时，空闲的塔和矿仍可升级。
+        priorities = (
+            (not counts['builder'], 'commandCenter', 'builder'),
+            (not mines, 'builder', 'extractorT1'),
+            (not flak, 'builder', 'c_antiAirTurret'),
+            (towers < first_line, 'builder', 'c_turret_t1'),
+            (flak == counts['c_antiAirTurret'], 'c_antiAirTurret', 'c_antiAirTurretT2'),
+            (mines < expansion, 'builder', 'extractorT1'),
+            (heavy < 2, 'c_turret_t1', 'c_turret_t2_gun'),
+            (not counts['repairbay'], 'builder', 'repairbay'),
+            (counts['builder'] < 2, 'commandCenter', 'builder'),
+            (True, 'extractorT1', 'extractorT2'),
+            (flak < 2, 'builder', 'c_antiAirTurret'),
+            (True, 'c_antiAirTurret', 'c_antiAirTurretT2'),
+            (not counts['laserDefence'], 'builder', 'laserDefence'),
+            (towers < first_line + 3, 'builder', 'c_turret_t1'),
+            (heavy < first_line, 'c_turret_t1', 'c_turret_t2_gun'),
+            (True, 'builder', 'extractorT1'),
+            (True, 'extractorT2', 'extractorT3'),
+            (flak < first_line, 'builder', 'c_antiAirTurret'),
+            (counts['repairbay'] < 3, 'builder', 'repairbay'),
+            (counts['laserDefence'] < 3, 'builder', 'laserDefence'),
+            (towers < 2 * first_line, 'builder', 'c_turret_t1'),
+            (True, 'c_turret_t1', 'c_turret_t1_artillery'),
+            (True, 'c_turret_t2_gun', 'c_turret_t3_gun'),
+            (True, 'c_antiAirTurretT2', 'c_antiAirTurretT3'),
+            (True, 'c_turret_t1_artillery', 'c_turret_t2_artillery'),
+        )
+        for needed, role, action in priorities:
+            mining = action == 'extractorT1'
+            if not needed or mining and not site:
+                continue
+            workers = own if role == 'builder' else local
+            actor = min((u for u in workers if u['type'] == role and u['progress'] >= 1
+                         and not u.get('busy') and not u.get('queued')),
+                        key=lambda u: distance(point(u), site if mining else self.home), default=None)
+            if not actor:
+                continue
+            cost = (actor.get('options') or {}).get(action)
+            if cost is None:
+                # 低余额会隐藏报价。达到整机图鉴价格后仍无此选项时，允许下一条产线工作。
+                if cash < self.roster.get(action, {}).get('credits', 0):
+                    break
+                continue
+            if cash < cost:
+                break
+            order = dict(team=team, unit=actor['id'], kind='produce', type=action)
+            if role == 'builder':
+                pos = site if mining else self.site(state, occupied, action)
+                if pos is None:
+                    continue
+                self.pending[actor['id']] = action, pos, cost
+                self.tried[pos] = tick + 1800
+                order.update(kind='build', x=pos[0], y=pos[1])
+            orders.append(order)
+            break
+        return orders
+
     def orders(self, state, player, choose):
         own = [u for u in player['units'] if u['side'] == 'own']
         if not own:
@@ -271,6 +362,8 @@ class Squadron(BaseSquadron):
             player, own, enemy, counts, wing, nearby, tick, advanced, mines)
         self.recall = max(0.0, defense - 1.25) * 0.5
         self.nearby_now = nearby
+        if state.get('mode') == 'survival':
+            return self._fortify(state, player, own, guard, defense, economy)
         # 开局只选一次，避免资金波动导致首座工厂反复切换。
         if self.opening is None:
             # 中矿已经过陆路筛选，先用陆厂驻军，隔水目标才优先船厂。

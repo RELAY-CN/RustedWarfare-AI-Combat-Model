@@ -127,6 +127,7 @@ async def _match(host, mode, scenario, args, policy, model, fronts):
         return action
 
     while state['outcome'] == 'playing' and state['tick']-start < args.ticks:
+        state['mode'] = mode
         orders = []
         soldiers = 0
         if len(commanders) > 1:

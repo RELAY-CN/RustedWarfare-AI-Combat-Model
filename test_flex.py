@@ -22,6 +22,37 @@ def test_flex_rejects_wrong_network():
         decode(np.zeros(299))
 
 
+def test_survival_protects_headquarters_instead_of_leaving_for_a_remote_mine():
+    state = dict(width=2700, height=2500, tick=0, mode='survival',
+                 resources=[[2430, 1650], [1230, 1430]],
+                 terrain=dict(rows=125, cols=135, cells='3' * (125 * 135)))
+    units = [unit(1, 'commandCenter', x=2430, y=1470, building=True, combat=False, options={'builder': 500}),
+             unit(2, 'builder', x=2430, y=1530, combat=False,
+                  options={'extractorT1': 700, 'c_antiAirTurret': 600, 'landFactory': 700})]
+    player = dict(team=0, units=units, credits=2100)
+    with Fronts() as fronts:
+        squad = Squadron(np.zeros(SIZE), roster={}, fronts=fronts)
+        mine, = squad.orders(state, player, None)
+        assert ('extractorT1', 2430, 1650) == (mine['type'], mine['x'], mine['y'])
+        units.append(unit(3, 'extractorT1', x=2430, y=1650, combat=False, building=True))
+        state['tick'] = 1260
+        flak, = squad.orders(state, player, None)
+        assert 'c_antiAirTurret' == flak['type']
+        assert np.hypot(flak['x'] - 2430, flak['y'] - 1470) < 200
+        units.extend(unit(i, 'heavyTank', x=2320, y=1500) for i in range(4, 16))
+        units[1]['busy'] = True
+        state['tick'] = 21600
+        orders = squad.orders(state, player, None)
+        assert not squad.attack and squad.first_push is None
+        rally = [o for o in orders if o['kind'] == 'attack']
+        assert 12 == len(rally)
+        assert all(np.hypot(o['x'] - 2430, o['y'] - 1470) < 200 for o in rally)
+        units.append(unit(22, 'hoverTank', side='enemy', x=2100, y=1430))
+        state['tick'] += 360
+        orders = squad.orders(state, player, None)
+        assert {(2100, 1430)} == {(o['x'], o['y']) for o in orders if o['kind'] == 'attack'}
+
+
 def test_training_revision_names_only_clean_source_in_china_time(tmp_path, monkeypatch):
     from datetime import datetime, timedelta
     import subprocess
